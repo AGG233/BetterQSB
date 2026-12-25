@@ -60,6 +60,7 @@ public static class QSBLocalization
 		}
 
 		TextTranslation.Get().OnLanguageChanged += OnLanguageChanged;
+		QSBSettingsLocalization.Apply(QSBCore.Helper?.MenuTranslations);
 	}
 
 	private static void FixMissingEntries(Translation translation)
@@ -73,6 +74,12 @@ public static class QSBLocalization
 			var value = (string)stringField.GetValue(translation);
 			if (string.IsNullOrEmpty(value))
 			{
+				if (translation.Language == TextTranslation.Language.CHINESE_SIMPLE
+					&& stringField.Name == nameof(Translation.PlayerLeftTheGame))
+				{
+					stringField.SetValue(translation, "{0}离开了游戏。");
+					continue;
+				}
 				DebugLog.DebugWrite($"Warning - Language {translation.Language} has missing field of name {stringField.Name}", MessageType.Warning);
 				stringField.SetValue(translation, stringField.Name);
 			}

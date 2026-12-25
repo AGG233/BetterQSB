@@ -25,6 +25,7 @@ using QSB.TriggerSync.WorldObjects;
 using QSB.Player;
 using QSB.Player.Messages;
 using QSB.Spectate;
+using QSB.UI;
 using UnityEngine;
 using UnityEngine.InputSystem;
 using QSB.Utility.Deterministic;
@@ -276,6 +277,10 @@ public class QSBCore : ModBehaviour
 
 		DeterministicManager.Init();
 		QSBLocalization.Init();
+		CompanionKeys.BindingsChanged -= RefreshCachedShortcutKeys;
+		CompanionKeys.BindingsChanged += RefreshCachedShortcutKeys;
+		CompanionKeyStore.Load(ModHelper.Config);
+		RefreshCachedShortcutKeys();
 
 		var components = typeof(IAddComponentOnStart).GetDerivedTypes()
 			.Select(x => gameObject.AddComponent(x))
@@ -398,16 +403,30 @@ public class QSBCore : ModBehaviour
 		DebugLog.DebugWrite("Assemblies initialized", MessageType.Success);
 	}
 
-	public override void Configure(IModConfig config)
+	public override void SetupOptionsMenu(IOptionsMenuManager optionsMenuManager)
 	{
-		DebugSettings.Update(config);
-		if (!CompanionKeys.Configure(config.GetSettingsValue<string>("companionBindings")))
-			DebugLog.ToConsole("Invalid shortcut list. Keeping previous keys.", MessageType.Warning);
+		QSBKeybindingsMenu.Setup(this, optionsMenuManager);
+	}
+
+	public override void CleanupOptionsMenu()
+	{
+		QSBKeybindingsMenu.Cleanup();
+	}
+
+	private static void RefreshCachedShortcutKeys()
+	{
 		InvisibilityKey = CompanionKeys.Get(Key.V);
 		SpectateKey = CompanionKeys.Get(Key.B);
 		SpectateViewKey = CompanionKeys.Get(Key.T);
 		SpectatePreviousKey = CompanionKeys.Get(Key.LeftArrow);
 		SpectateNextKey = CompanionKeys.Get(Key.RightArrow);
+	}
+
+	public override void Configure(IModConfig config)
+	{
+		DebugSettings.Update(config);
+		CompanionKeyStore.Load(config);
+		RefreshCachedShortcutKeys();
 
 		Application.logMessageReceived -= OnDebugLog;
 

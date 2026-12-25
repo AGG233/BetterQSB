@@ -38,5 +38,36 @@ class KeysTest
 			"journal hotkey may still use a guarded chord key");
 		Check(CompanionKeys.Configure("A,B,H,T,LeftArrow,RightArrow,N,G,R,CapsLock,LeftAlt,F7,F8,F9") && CompanionKeys.Get(Key.V) == Key.A,
 			"regular rebinding still works");
+
+		// Per-action rebinding (vanilla-style UI flow)
+		var changeCount = 0;
+		CompanionKeys.BindingsChanged += () => changeCount++;
+		CompanionKeys.ResetDefaults();
+		Check(CompanionKeys.Serialize() == Defaults, "reset defaults restores serialized string");
+
+		var res = CompanionKeys.TryRebind(0, Key.K, out var swapped);
+		Check(res == CompanionRebindResult.Applied && swapped == -1 && CompanionKeys.Get(Key.V) == Key.K,
+			"single action rebind applies cleanly");
+
+		res = CompanionKeys.TryRebind(0, Key.B, out swapped);
+		Check(res == CompanionRebindResult.Swapped && swapped == 1 && CompanionKeys.Get(Key.V) == Key.B && CompanionKeys.Get(Key.B) == Key.K,
+			"conflicting key swaps with other action");
+
+		res = CompanionKeys.TryRebind(0, Key.C, out swapped);
+		Check(res == CompanionRebindResult.RejectedReservedChord && CompanionKeys.Get(Key.V) == Key.B,
+			"single rebind blocks chord keys on non-journal actions");
+
+		res = CompanionKeys.TryRebind(CompanionKeys.JournalIndex, Key.B, out swapped);
+		Check(res == CompanionRebindResult.RejectedReservedChord && CompanionKeys.Get(Key.N) == Key.N,
+			"journal swap cannot push N onto a non-journal action");
+
+		res = CompanionKeys.TryRebind(CompanionKeys.JournalIndex, Key.M, out swapped);
+		Check(res == CompanionRebindResult.Applied && CompanionKeys.Get(Key.N) == Key.M,
+			"journal action can rebind to chord key M");
+
+		res = CompanionKeys.TryRebind(0, Key.Escape, out swapped);
+		Check(res == CompanionRebindResult.RejectedInvalidKey, "Escape cannot be bound");
+
+		Check(changeCount >= 4, "BindingsChanged fires on rebind and reset");
 	}
 }
