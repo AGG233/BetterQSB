@@ -1,4 +1,4 @@
-﻿using HarmonyLib;
+using HarmonyLib;
 using QSB.Messaging;
 using QSB.Patches;
 using QSB.Tools.SignalscopeTool.FrequencySync.Messages;
@@ -13,10 +13,24 @@ public class FrequencyPatches : QSBPatch
 	[HarmonyPostfix]
 	[HarmonyPatch(typeof(AudioSignal), nameof(AudioSignal.IdentifyFrequency))]
 	public static void IdentifyFrequencyEvent(AudioSignal __instance)
-		=> new IdentifyFrequencyMessage(__instance._frequency).Send();
+	{
+		if (Remote || Companion.KnowledgeProgressPolicy.SuppressLocal)
+		{
+			return;
+		}
+
+		new IdentifyFrequencyMessage(__instance._frequency).Send();
+	}
 
 	[HarmonyPostfix]
 	[HarmonyPatch(typeof(AudioSignal), nameof(AudioSignal.IdentifySignal))]
 	public static void IdentifySignalEvent(AudioSignal __instance)
-		=> new IdentifySignalMessage(__instance._name).Send();
+	{
+		if (Remote || Companion.KnowledgeProgressPolicy.SuppressLocal)
+		{
+			return;
+		}
+
+		new IdentifySignalMessage(__instance._name).Send();
+	}
 }

@@ -1,4 +1,4 @@
-﻿using HarmonyLib;
+using HarmonyLib;
 using QSB.Messaging;
 using QSB.OrbSync.Messages;
 using QSB.OrbSync.WorldObjects;
@@ -24,7 +24,18 @@ public class OrbPatches : QSBPatch
 			return true;
 		}
 
-		if (__instance._orbBody.IsSuspended() || __instance._isBeingDragged)
+		var qsbOrb = __instance.GetWorldObject<QSBOrb>();
+
+		// if authority moved away while WE were dragging, that local drag state is stale:
+		// it would block every future drag attempt while also being impossible to cancel.
+		// note the IsLocallyDragging check - a player who is merely watching someone else drag
+		// must never reset (and therefore steal) that drag.
+		if (qsbOrb.IsLocallyDragging && !qsbOrb.NetworkBehaviour.isOwned)
+		{
+			qsbOrb.EndDrag();
+		}
+
+		if (__instance._orbBody.IsSuspended() || __instance._isBeingDragged || qsbOrb.DragOwnerId != 0)
 		{
 			__result = false;
 			return false;
@@ -39,15 +50,25 @@ public class OrbPatches : QSBPatch
 		{
 			if (!__instance._loseFocusToStartDrag)
 			{
+				// only start dragging once we actually own the orb. otherwise the orb does not
+				// follow our hand until the ownership round trip finishes, and whoever owns it
+				// in the meantime keeps moving it. ask for ownership and retry next frame.
+				if (!qsbOrb.NetworkBehaviour.isOwned)
+				{
+					qsbOrb.NetworkBehaviour.netIdentity.UpdateOwnerQueue(OwnerQueueAction.Force);
+					__result = false;
+					return false;
+				}
+
 				__instance._isBeingDragged = true;
 				__instance._interactibleCollider.enabled = false;
+				qsbOrb.BeginLocalDrag();
 				if (__instance._orbAudio != null)
 				{
 					__instance._orbAudio.PlayStartDragClip();
 				}
 
-				var qsbOrb = __instance.GetWorldObject<QSBOrb>();
-				qsbOrb.SendMessage(new OrbDragMessage(true));
+				qsbOrb.SendMessage(new OrbDragMessage(true, qsbOrb.DragOwnerId, qsbOrb.DragSession));
 				qsbOrb.NetworkBehaviour.netIdentity.UpdateOwnerQueue(OwnerQueueAction.Force);
 			}
 		}
@@ -69,18 +90,14 @@ public class OrbPatches : QSBPatch
 			return true;
 		}
 
-		if (!__instance._isBeingDragged)
-		{
-			return false;
-		}
-
 		var qsbOrb = __instance.GetWorldObject<QSBOrb>();
-		if (!qsbOrb.NetworkBehaviour.isOwned)
+		if (!qsbOrb.IsLocallyDragging)
 		{
-			return false;
+			// A local safety-rail check cannot release another player's session.
+			return qsbOrb.DragOwnerId == 0;
 		}
 
-		qsbOrb.SendMessage(new OrbDragMessage(false));
+		qsbOrb.EndDrag();
 		return true;
 	}
 

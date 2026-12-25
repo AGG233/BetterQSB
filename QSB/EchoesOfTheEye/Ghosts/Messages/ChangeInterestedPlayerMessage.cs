@@ -10,5 +10,11 @@ public class ChangeInterestedPlayerMessage : QSBWorldObjectMessage<QSBGhostSenso
 	public ChangeInterestedPlayerMessage(uint playerId) : base(playerId) { }
 
 	public override void OnReceiveRemote()
-		=> WorldObject._data.interestedPlayer = WorldObject._data.players[QSBPlayerManager.GetPlayer(Data)];
+	{
+		var player = QSBPlayerManager.GetPlayer(Data);
+		if (player?.ActiveDreamLantern != null && WorldObject._data.players.TryGetValue(player, out var entry))
+		{
+			WorldObject._data.interestedPlayer = entry;
+		}
+	}
 }

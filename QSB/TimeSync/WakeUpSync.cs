@@ -37,6 +37,14 @@ public class WakeUpSync : MonoBehaviour, IAddComponentOnStart
 	private int _serverLoopCount;
 	public bool HasWokenUp;
 
+	/// <summary>
+	/// loop count the server is in. only meaningful on non-hosts, and only after
+	/// <see cref="HasReceivedServerLoopCount"/> is true.
+	/// </summary>
+	public int ServerLoopCount => _serverLoopCount;
+	public bool HasReceivedServerLoopCount { get; private set; }
+	internal bool HasSharedCurrentLoop { get; private set; }
+
 	public void OnDisconnect()
 	{
 		OWTime.SetTimeScale(1f);
@@ -44,6 +52,8 @@ public class WakeUpSync : MonoBehaviour, IAddComponentOnStart
 		Locator.GetActiveCamera().enabled = true;
 		CurrentState = State.NotLoaded;
 		CurrentReason = null;
+		HasReceivedServerLoopCount = false;
+		HasSharedCurrentLoop = false;
 
 		Physics.SyncTransforms();
 		SpinnerUI.Hide();
@@ -96,6 +106,8 @@ public class WakeUpSync : MonoBehaviour, IAddComponentOnStart
 	private void OnSceneLoaded(OWScene oldScene, OWScene newScene, bool isInUniverse)
 	{
 		HasWokenUp = false;
+		HasSharedCurrentLoop = false;
+		HasReceivedServerLoopCount = false;
 		if (isInUniverse)
 		{
 			if (newScene == OWScene.EyeOfTheUniverse)
@@ -115,8 +127,17 @@ public class WakeUpSync : MonoBehaviour, IAddComponentOnStart
 
 	private void Init()
 	{
-		new RequestStateResyncMessage().Send();
 		CurrentState = State.Loaded;
+
+		// singleplayer: there is no server to sync with, so don't try.
+		// otherwise this waits for a server loop count that never arrives.
+		if (!QSBCore.IsInMultiplayer)
+		{
+			HasWokenUp = true;
+			return;
+		}
+
+		new RequestStateResyncMessage().Send();
 		if (QSBCore.IsHost)
 		{
 			_serverTime = Time.timeSinceLevelLoad;
@@ -146,9 +167,11 @@ public class WakeUpSync : MonoBehaviour, IAddComponentOnStart
 	{
 		_serverTime = time;
 		_serverLoopCount = count;
+		HasReceivedServerLoopCount = true;
 		// prevents accidental supernova at start of loop
 		if (_serverLoopCount == PlayerData.LoadLoopCount())
 		{
+			HasSharedCurrentLoop = true;
 			TimeLoop.SetSecondsRemaining(secondsRemaining);
 		}
 	}

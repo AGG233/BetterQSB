@@ -1,4 +1,5 @@
-﻿using Mirror;
+using Mirror;
+using QSB.ClientServerStateSync;
 using QSB.DeathSync.Messages;
 using QSB.Messaging;
 using QSB.Patches;
@@ -6,6 +7,7 @@ using QSB.Player;
 using QSB.Player.TransformSync;
 using QSB.RespawnSync.Messages;
 using QSB.Utility;
+using QSB.ShipSync.TransformSync;
 using System.Collections.Generic;
 using System.Linq;
 using UnityEngine;
@@ -29,7 +31,7 @@ public class RespawnManager : MonoBehaviour, IAddComponentOnStart
 		QSBSceneManager.OnSceneLoaded += (_, newScene, inUniverse)
 			=> Delay.RunWhen(
 				() => Locator.GetMarkerManager() != null,
-				() => Init(newScene, inUniverse));
+				() => Init(newScene, inUniverse, true));
 		QSBNetworkManager.singleton.OnClientConnected += OnConnected;
 		QSBNetworkManager.singleton.OnClientDisconnected += OnDisconnected;
 
@@ -55,7 +57,7 @@ public class RespawnManager : MonoBehaviour, IAddComponentOnStart
 		_qsbRecoveryPoint?.SetActive(false);
 	}
 
-	private void Init(OWScene newScene, bool inUniverse)
+	private void Init(OWScene newScene, bool inUniverse, bool fromSceneLoad = false)
 	{
 		if (!QSBCore.IsInMultiplayer)
 		{
@@ -69,10 +71,18 @@ public class RespawnManager : MonoBehaviour, IAddComponentOnStart
 		}
 
 		QSBPatchManager.DoUnpatchType(QSBPatchTypes.RespawnTime);
+		QSBPlayerManager.PlayerList.ForEach(x => x.IsDead = false);
 		QSBPlayerManager.ShowAllPlayers();
 		QSBPlayerManager.LocalPlayer.UpdateStatesFromObjects();
-		QSBPlayerManager.PlayerList.ForEach(x => x.IsDead = false);
 		_playersPendingRespawn.Clear();
+
+		if (fromSceneLoad)
+		{
+			// dying inside a bramble dimension skips the "exit bramble dimension" event, so the
+			// flag would otherwise stay set after the loop restarts and hide that player's name
+			// (and map marker) forever.
+			QSBPlayerManager.PlayerList.ForEach(x => x.IsInBramble = false);
+		}
 
 		if (newScene != OWScene.SolarSystem)
 		{
@@ -131,7 +141,26 @@ public class RespawnManager : MonoBehaviour, IAddComponentOnStart
 		QSBPatchManager.DoUnpatchType(QSBPatchTypes.RespawnTime);
 
 		var playerSpawner = FindObjectOfType<PlayerSpawner>();
-		playerSpawner.DebugWarp(playerSpawner.GetSpawnPoint(SpawnLocation.Ship));
+		// GetSpawnPoint(Ship) selects the ship-body spawn point while IsInsideShip() is true.
+		// Respawn always moves the player, so always use the player spawn point at the ship.
+		var spawn = playerSpawner._spawnList?.FirstOrDefault(spawnPoint =>
+			spawnPoint != null
+			&& spawnPoint.GetSpawnLocation() == SpawnLocation.Ship
+			&& !spawnPoint.IsShipSpawn());
+		if (spawn != null)
+		{
+			var player = Locator.GetPlayerBody();
+			player.WarpToPositionRotation(spawn.transform.position, spawn.transform.rotation);
+			player.SetVelocity(Locator.GetShipBody().GetPointVelocity(player.GetPosition()));
+			if (ShipTransformSync.LocalInstance != null)
+			{
+				ShipTransformSync.LocalInstance.OnPlayerRespawnedInShip();
+			}
+
+			spawn.AddObjectToTriggerVolumes(Locator.GetPlayerDetector().gameObject);
+			spawn.AddObjectToTriggerVolumes(Locator.GetPlayerCamera().GetComponentInChildren<FluidDetector>().gameObject);
+			spawn.OnSpawnPlayer();
+		}
 
 		mapController.ExitMapView();
 
@@ -145,6 +174,25 @@ public class RespawnManager : MonoBehaviour, IAddComponentOnStart
 		mixer._nonEndTimesVolume.FadeTo(1, 0.5f);
 		mixer._endTimesVolume.FadeTo(1, 0.5f);
 		mixer.UnmixMap();
+	}
+
+	public void SyncDeadPlayer(PlayerInfo player)
+	{
+		if (player == null || player.TransformSync == null || !QSBPlayerManager.PlayerList.Contains(player)
+			|| player.State != ClientState.DeadInSolarSystem)
+		{
+			return;
+		}
+
+		if (!player.IsDead)
+		{
+			player.Die();
+		}
+
+		if (!_playersPendingRespawn.Contains(player))
+		{
+			_playersPendingRespawn.Add(player);
+		}
 	}
 
 	public void OnPlayerDeath(PlayerInfo player)
@@ -171,29 +219,25 @@ public class RespawnManager : MonoBehaviour, IAddComponentOnStart
 
 	public void OnPlayerRespawn(PlayerInfo player)
 	{
-		player.Revive();
+		if (player == null)
+		{
+			return;
+		}
 
-		if (!_playersPendingRespawn.Contains(player))
-		{
-			DebugLog.ToConsole($"Warning - Received respawn message for player who is not in _playersPendingRespawn!", OWML.Common.MessageType.Warning);
-		}
-		else
-		{
-			_playersPendingRespawn.Remove(player);
-		}
+		_playersPendingRespawn.Remove(player);
+		player.Revive();
 	}
 
 	public void RespawnSomePlayer()
 	{
-		var playerToRespawn = _playersPendingRespawn.First();
-
-		if (!playerToRespawn.IsDead)
+		_playersPendingRespawn.RemoveAll(player => !player.IsDead || player.TransformSync == null
+			|| !QSBPlayerManager.PlayerList.Contains(player));
+		if (!RespawnNeeded)
 		{
-			DebugLog.ToConsole($"Warning - Tried to respawn player {playerToRespawn.PlayerId} who isn't dead!", OWML.Common.MessageType.Warning);
-			_playersPendingRespawn.Remove(playerToRespawn);
 			return;
 		}
 
+		var playerToRespawn = _playersPendingRespawn[0];
 		new PlayerRespawnMessage(playerToRespawn.PlayerId).Send();
 	}
 }

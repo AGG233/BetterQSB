@@ -17,7 +17,13 @@
   </Target>
 
   <Target Name="weave qsb nh" AfterTargets="PostBuildEvent">
-    <Exec Command=".\MirrorWeaver &quot;$(TargetPath)&quot;" WorkingDirectory="..\MirrorWeaver\bin\$(Configuration)\" />
+    <!-- see QSB.csproj: mono is required on non-Windows hosts -->
+    <Exec Command="mono MirrorWeaver.exe &quot;$(TargetPath)&quot;"
+          WorkingDirectory="..\MirrorWeaver\bin\$(Configuration)\"
+          Condition="!$([MSBuild]::IsOSPlatform('Windows'))" />
+    <Exec Command=".\MirrorWeaver &quot;$(TargetPath)&quot;"
+          WorkingDirectory="..\MirrorWeaver\bin\$(Configuration)\"
+          Condition="$([MSBuild]::IsOSPlatform('Windows'))" />
   </Target>
 
   <PropertyGroup>

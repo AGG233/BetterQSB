@@ -29,7 +29,7 @@ public class QuantumMoonPatches : QSBPatch
 			{
 				var playersWhoCanSeeMoon = QuantumManager.IsVisibleUsingCameraFrustum((ShapeVisibilityTracker)__instance._visibilityTracker, true).PlayersWhoCanSee;
 				var shipInFog = GetShipInFog(__instance);
-				var anyoneInMoon = QSBPlayerManager.PlayerList.Any(x => x.IsInMoon && !x.IsLocalPlayer);
+				var anyoneInMoon = QSBPlayerManager.PlayerList.Any(x => x.IsInMoon && !x.IsLocalPlayer && PlayerInterference.CanInfluenceWorld(x));
 
 				// this probably breaks in really obscure cases, but it should be good enough...
 				if (playersWhoCanSeeMoon.Any(x => !(shipInFog && x.IsInShip) && !GetTransformInFog(__instance, x.CameraBody.transform)) || __instance.IsLockedByProbeSnapshot() || anyoneInMoon)
@@ -73,7 +73,7 @@ public class QuantumMoonPatches : QSBPatch
 				}
 				else
 				{
-					var anyoneInMoon = QSBPlayerManager.PlayerList.Any(x => x.IsInMoon && !x.IsLocalPlayer);
+					var anyoneInMoon = QSBPlayerManager.PlayerList.Any(x => x.IsInMoon && !x.IsLocalPlayer && PlayerInterference.CanInfluenceWorld(x));
 					var playersWhoCanSeeMoon = QuantumManager.IsVisibleUsingCameraFrustum((ShapeVisibilityTracker)__instance._visibilityTracker, true).PlayersWhoCanSee;
 					var shipInFog = GetShipInFog(__instance);
 
@@ -84,10 +84,17 @@ public class QuantumMoonPatches : QSBPatch
 						playersWhoCanSeeMoon.Any(x => !(shipInFog && x.IsInShip) && !GetTransformInFog(__instance, x.CameraBody.transform));
 
 					var vector = Locator.GetPlayerTransform().position - __instance.transform.position;
-					Locator.GetPlayerBody().SetVelocity(__instance._moonBody.GetPointVelocity(Locator.GetPlayerTransform().position) - vector.normalized * 5f);
 					var offset = shouldStayAtEye ? 80f : __instance._fogRadius - 1f;
-					Locator.GetPlayerBody().SetPosition(__instance.transform.position + __instance._vortexReturnPivot.up * offset);
+					var targetPosition = __instance.transform.position + __instance._vortexReturnPivot.up * offset;
+
+					// move first, then give the player the velocity they should have at the NEW position.
+					// setting it before the move (like vanilla does) leaves the falling speed of the vortex
+					// on the player, and a fixed warp target that is slightly inside geometry then turns
+					// the physics push-out into a lethal impact.
+					Locator.GetPlayerBody().SetPosition(targetPosition);
+					Locator.GetPlayerBody().SetVelocity(__instance._moonBody.GetPointVelocity(targetPosition) - vector.normalized * 5f);
 					Locator.GetPlayerBody().SetRotation(__instance._vortexReturnPivot.rotation);
+					QuantumWarpProtection.NotifyWarped();
 					if (!Physics.autoSyncTransforms)
 					{
 						Physics.SyncTransforms();

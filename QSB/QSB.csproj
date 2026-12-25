@@ -21,8 +21,51 @@
     <Delete Files="@(_Files)" />
   </Target>
 
+  <Target Name="PrepareConcentus" BeforeTargets="ResolveAssemblyReferences" DependsOnTargets="ResolveProjectReferences">
+    <PropertyGroup>
+      <CodecSource>$(NuGetPackageRoot)/concentus/1.1.7/lib/netstandard1.0/Concentus.dll</CodecSource>
+      <CodecOutput>$(IntermediateOutputPath)Concentus.dll</CodecOutput>
+      <MonoCommand Condition="!$([MSBuild]::IsOSPlatform('Windows'))">mono </MonoCommand>
+    </PropertyGroup>
+    <Exec Command="$(MonoCommand)&quot;../MirrorWeaver/bin/$(Configuration)/MirrorWeaver.exe&quot; --prepare-concentus &quot;$(CodecSource)&quot; &quot;$(CodecOutput)&quot;" />
+    <ItemGroup>
+      <Reference Include="Concentus" HintPath="$(CodecOutput)" Private="true" />
+      <FileWrites Include="$(CodecOutput)" />
+    </ItemGroup>
+  </Target>
+
   <Target Name="weave qsb" AfterTargets="PostBuildEvent">
-    <Exec Command=".\MirrorWeaver &quot;$(TargetPath)&quot;" WorkingDirectory="..\MirrorWeaver\bin\$(Configuration)\" />
+    <!--
+      On Windows ".\MirrorWeaver" resolves to MirrorWeaver.exe.
+      On Linux/macOS it has to be launched through mono, and the working directory matters:
+      MirrorWeaver resolves assemblies from the current directory, which is why it is run from
+      its own output folder (that folder carries the Unity/OWML assemblies).
+    -->
+    <Exec Command="mono MirrorWeaver.exe &quot;$(TargetPath)&quot;"
+          WorkingDirectory="..\MirrorWeaver\bin\$(Configuration)\"
+          Condition="!$([MSBuild]::IsOSPlatform('Windows'))" />
+    <Exec Command=".\MirrorWeaver &quot;$(TargetPath)&quot;"
+          WorkingDirectory="..\MirrorWeaver\bin\$(Configuration)\"
+          Condition="$([MSBuild]::IsOSPlatform('Windows'))" />
+  </Target>
+
+  <!-- Stage the woven mod, settings and the additional voice codec with its license. The rest comes from QSB 1.5.1. -->
+  <Target Name="PackageOverlay" AfterTargets="Build" Condition="'$(Configuration)' == 'Release'">
+    <PropertyGroup>
+      <OverlayStage>$(IntermediateOutputPath)overlay</OverlayStage>
+      <OverlayZip>$(MSBuildProjectDirectory)/bin/Raicuparta.QuantumSpaceBuddies-overlay.zip</OverlayZip>
+    </PropertyGroup>
+    <Copy SourceFiles="$(TargetPath);$(TargetDir)default-config.json;$(TargetDir)Concentus.dll;$(TargetDir)Concentus-LICENSE.txt"
+          DestinationFolder="$(OverlayStage)/Raicuparta.QuantumSpaceBuddies">
+      <Output TaskParameter="CopiedFiles" ItemName="OverlayFiles" />
+    </Copy>
+    <ItemGroup>
+      <UnexpectedFiles Include="$(OverlayStage)/**/*" Exclude="@(OverlayFiles)" />
+      <FileWrites Include="@(OverlayFiles);$(OverlayZip)" />
+    </ItemGroup>
+    <Error Condition="'@(UnexpectedFiles)' != ''" Text="Unexpected files in overlay: @(UnexpectedFiles)" />
+    <MakeDir Directories="$(MSBuildProjectDirectory)/bin" />
+    <ZipDirectory SourceDirectory="$(OverlayStage)" DestinationFile="$(OverlayZip)" Overwrite="true" />
   </Target>
 
   <PropertyGroup>
@@ -71,6 +114,8 @@
     </None>
   </ItemGroup>
   <ItemGroup>
+    <PackageDownload Include="Concentus" Version="[1.1.7]" />
+    <None Update="Concentus-LICENSE.txt" CopyToOutputDirectory="PreserveNewest" />
     <PackageReference Include="OuterWildsGameLibs" Version="1.1.16.1372" IncludeAssets="compile" />
     <PackageReference Include="OWML" Version="2.16.1" IncludeAssets="compile" />
     <Reference Include="..\Lib\*.dll" />

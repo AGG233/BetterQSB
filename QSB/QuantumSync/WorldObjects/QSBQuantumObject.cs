@@ -1,4 +1,4 @@
-﻿using Cysharp.Threading.Tasks;
+using Cysharp.Threading.Tasks;
 using OWML.Common;
 using QSB.Messaging;
 using QSB.Player;
@@ -192,6 +192,31 @@ public abstract class QSBQuantumObject<T> : WorldObject<T>, IQSBQuantumObject
 			((IQSBQuantumObject)this).SendMessage(new QuantumOwnershipMessage(0u));
 		});
 
+	// Use only the photographer's probe for this extra check. Keep the shared
+	// illumination cache, world light filters and other players' photos unchanged.
+	private bool IsLitForSnapshot(PlayerInfo player, ILightSource probe, bool launched)
+	{
+		if (player.IsDeadOrAwaitingRespawn)
+		{
+			return false;
+		}
+
+		if (AttachedObject.IsIlluminated())
+		{
+			return true;
+		}
+
+		if (!player.IsInvisible || !launched)
+		{
+			return false;
+		}
+
+		var point = AttachedObject.transform.TransformPoint(AttachedObject._localIlluminationOffset);
+		var lights = probe.GetLights();
+		return lights != null && lights.Any(light => light != null
+			&& light.CheckIlluminationAtPoint(point, AttachedObject._illuminationRadius));
+	}
+
 	public void OnTakeProbeSnapshot(PlayerInfo player, ProbeCamera.ID cameraId)
 	{
 		if (player.IsLocalPlayer)
@@ -216,7 +241,7 @@ public abstract class QSBQuantumObject<T> : WorldObject<T>, IQSBQuantumObject
 
 			var distance = Vector3.Distance(AttachedObject.transform.position, probeCamera.transform.position);
 			if (distance < AttachedObject._maxSnapshotLockRange
-				&& AttachedObject.IsIlluminated()
+				&& IsLitForSnapshot(player, probe, probe.IsLaunched())
 				&& !probeCamera.HasInterference()
 				&& AttachedObject.CheckVisibilityFromProbe(probeCamera.GetOWCamera()))
 			{
@@ -231,7 +256,28 @@ public abstract class QSBQuantumObject<T> : WorldObject<T>, IQSBQuantumObject
 		}
 		else
 		{
+			if (cameraId == ProbeCamera.ID.PreLaunch)
+			{
+				// Remote player prefabs only mirror the pre-launch visual proxy; they do
+				// not carry a usable pre-launch ProbeCamera. Do not throw while handling
+				// the snapshot message; just make sure this player is not considered a
+				// probe-snapshot observer.
+				if (_visibleToProbes.Contains(player))
+				{
+					_visibleToProbes.Remove(player);
+				}
+
+				AttachedObject._visibleInProbeSnapshot = _visibleToProbes.Any();
+				return;
+			}
+
 			var probe = player.Probe;
+			if (probe == null)
+			{
+				OnRemoveProbeSnapshot(player);
+				return;
+			}
+
 			QSBProbeCamera probeCamera = default;
 			switch (cameraId)
 			{
@@ -244,15 +290,22 @@ public abstract class QSBQuantumObject<T> : WorldObject<T>, IQSBQuantumObject
 				case ProbeCamera.ID.Rotating:
 					probeCamera = probe.GetRotatingCamera();
 					break;
-				case ProbeCamera.ID.PreLaunch:
-					//TODO : uhhhh yeah do this lol
-					probeCamera = null;
-					break;
+			}
+
+			if (probeCamera == null)
+			{
+				if (_visibleToProbes.Contains(player))
+				{
+					_visibleToProbes.Remove(player);
+				}
+
+				AttachedObject._visibleInProbeSnapshot = _visibleToProbes.Any();
+				return;
 			}
 
 			var distance = Vector3.Distance(AttachedObject.transform.position, probeCamera.transform.position);
 			if (distance < AttachedObject._maxSnapshotLockRange
-				&& AttachedObject.IsIlluminated()
+				&& IsLitForSnapshot(player, probe, probe.IsLaunched())
 				&& !probeCamera.HasInterference()
 				&& AttachedObject.CheckVisibilityFromProbe(probeCamera.GetOWCamera()))
 			{

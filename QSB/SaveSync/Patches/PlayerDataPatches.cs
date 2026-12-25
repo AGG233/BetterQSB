@@ -18,6 +18,7 @@ public class PlayerDataPatches : QSBPatch
 		{
 			flag = PlayerData._currentGameSave.didRunInitGammaSetting;
 		}
+		if (!Remote && (QSBCore.IsHost || !QSBCore.IsInMultiplayer)) Companion.CompanionSession.NewJourney();
 		PlayerData._currentGameSave = new GameSave();
 		PlayerData._currentGameSave.didRunInitGammaSetting = flag;
 		QSBCore.ProfileManager.SaveGame(PlayerData._currentGameSave, null, null, null);

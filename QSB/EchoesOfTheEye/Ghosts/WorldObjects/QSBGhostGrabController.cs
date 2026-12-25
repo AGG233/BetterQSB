@@ -16,6 +16,12 @@ public class QSBGhostGrabController : WorldObject<GhostGrabController>
 
 	public void GrabPlayer(float speed, GhostPlayer player, bool remote = false)
 	{
+		var lantern = player?.player.ActiveDreamLantern;
+		if (lantern == null)
+		{
+			return;
+		}
+
 		if (!remote)
 		{
 			this.SendMessage(new GrabRemotePlayerMessage(speed, player.player.PlayerId));
@@ -26,7 +32,7 @@ public class QSBGhostGrabController : WorldObject<GhostGrabController>
 		if (isLocalPlayer)
 		{
 			AttachedObject.enabled = true;
-			AttachedObject._snappingNeck = !player.player.AssignedSimulationLantern.AttachedObject.GetLanternController().IsHeldByPlayer();
+			AttachedObject._snappingNeck = !lantern.IsHeldByPlayer();
 			AttachedObject._holdingInPlace = true;
 			AttachedObject._grabMoveComplete = false;
 			AttachedObject._extinguishStarted = false;

@@ -1,0 +1,234 @@
+using System;
+using System.Collections.Generic;
+using UnityEngine;
+
+namespace QSB.TravelJournal;
+
+public static class JournalVisibility
+{
+	public const int Private = 0;
+	public const int All = 1;
+	public const int Public = 2;
+}
+
+[Serializable]
+public class JournalEntry
+{
+	public string Id = "";
+	public uint AuthorId;
+	public string AuthorName = "";
+	public int LoopCount;
+	public float LoopTime;
+	public string Location = "";
+	public uint SpectateTargetId;
+	public string SpectateTargetName = "";
+	public string Text = "";
+	public int Visibility = JournalVisibility.Private;
+	public int Version = 1;
+	public long CreatedTicks;
+	public long UpdatedTicks;
+	public bool Deleted;
+	public bool LocalOwner;
+	public bool EverShared;
+
+	public JournalEntry Clone() => (JournalEntry)MemberwiseClone();
+}
+
+[Serializable]
+public class JournalFile
+{
+	public int FormatVersion = 1;
+	public string JourneyId = "";
+	public List<JournalEntry> Entries = new();
+}
+
+public static class JournalLimits
+{
+	public const int MaxTextLength = 4000;
+	public const int MaxIdLength = 80;
+	public const int MaxNameLength = 64;
+	public const int MaxLocationLength = 64;
+	public const int MaxEntriesPerAuthor = 200;
+	public const int MaxTotalEntries = 2000;
+}
+
+/// <summary>
+/// Validation and JSON transport helpers shared by the local store and the network
+/// layer. Entries crossing the wire never carry the local ownership flag.
+/// </summary>
+public static class JournalWire
+{
+	public static string Pack(JournalEntry entry)
+	{
+		if (entry == null)
+		{
+			return "";
+		}
+
+		var copy = entry.Clone();
+		copy.LocalOwner = false;
+		if (copy.Deleted)
+		{
+			copy.Text = "";
+			copy.SpectateTargetName = "";
+			copy.SpectateTargetId = 0;
+		}
+		return JsonUtility.ToJson(copy);
+	}
+
+	public static bool TryUnpack(string json, out JournalEntry entry, bool fromRemote)
+	{
+		entry = null;
+		if (string.IsNullOrEmpty(json) || json.Length > 64000)
+		{
+			return false;
+		}
+
+		try
+		{
+			entry = JsonUtility.FromJson<JournalEntry>(json);
+		}
+		catch (Exception)
+		{
+			entry = null;
+			return false;
+		}
+
+		if (entry == null || !Normalize(entry, fromRemote, out _))
+		{
+			entry = null;
+			return false;
+		}
+		return true;
+	}
+
+	/// <summary>
+	/// Normalize untrusted text and numbers. Returns false when the entry has no
+	/// usable identity or version.
+	/// </summary>
+	public static bool Normalize(JournalEntry entry, bool fromRemote, out bool changed)
+	{
+		changed = false;
+		if (entry == null)
+		{
+			return false;
+		}
+
+		entry.Id = Clean(entry.Id, JournalLimits.MaxIdLength);
+		if (entry.Id.Length == 0)
+		{
+			return false;
+		}
+
+		if (entry.Version < 1)
+		{
+			return false;
+		}
+
+		if (entry.Visibility < JournalVisibility.Private || entry.Visibility > JournalVisibility.Public)
+		{
+			entry.Visibility = JournalVisibility.Private;
+			changed = true;
+		}
+
+		entry.AuthorName = Clean(entry.AuthorName, JournalLimits.MaxNameLength);
+		entry.Location = Clean(entry.Location, JournalLimits.MaxLocationLength);
+		entry.SpectateTargetName = Clean(entry.SpectateTargetName, JournalLimits.MaxNameLength);
+
+		var text = CleanText(entry.Text, JournalLimits.MaxTextLength);
+		if (text != entry.Text)
+		{
+			entry.Text = text;
+			changed = true;
+		}
+
+		var loopCount = Mathf.Max(0, entry.LoopCount);
+		if (loopCount != entry.LoopCount)
+		{
+			entry.LoopCount = loopCount;
+			changed = true;
+		}
+
+		if (float.IsNaN(entry.LoopTime) || float.IsInfinity(entry.LoopTime) || entry.LoopTime < 0f)
+		{
+			entry.LoopTime = 0f;
+			changed = true;
+		}
+
+		if (entry.Deleted)
+		{
+			if (entry.Text.Length != 0 || entry.SpectateTargetId != 0 || entry.SpectateTargetName.Length != 0)
+			{
+				entry.Text = "";
+				entry.SpectateTargetId = 0;
+				entry.SpectateTargetName = "";
+				changed = true;
+			}
+		}
+
+		if (fromRemote)
+		{
+			if (entry.LocalOwner)
+			{
+				entry.LocalOwner = false;
+				changed = true;
+			}
+			if (entry.CreatedTicks <= 0)
+			{
+				entry.CreatedTicks = DateTime.UtcNow.Ticks;
+				changed = true;
+			}
+			if (entry.UpdatedTicks <= 0)
+			{
+				entry.UpdatedTicks = entry.CreatedTicks;
+				changed = true;
+			}
+		}
+
+		return true;
+	}
+
+	public static string Clean(string value, int maxLength)
+	{
+		if (string.IsNullOrEmpty(value))
+		{
+			return "";
+		}
+
+		var builder = new System.Text.StringBuilder(Mathf.Min(value.Length, maxLength));
+		for (var i = 0; i < value.Length && builder.Length < maxLength; i++)
+		{
+			var c = value[i];
+			if (c == '\0' || char.IsControl(c) && c != '\n' && c != '\r' && c != '\t')
+			{
+				continue;
+			}
+			builder.Append(c);
+		}
+		return builder.ToString().Trim();
+	}
+
+	public static string CleanText(string value, int maxLength)
+	{
+		if (string.IsNullOrEmpty(value))
+		{
+			return "";
+		}
+
+		var builder = new System.Text.StringBuilder(Mathf.Min(value.Length, maxLength));
+		for (var i = 0; i < value.Length && builder.Length < maxLength; i++)
+		{
+			var c = value[i];
+			if (c == '\0')
+			{
+				continue;
+			}
+			if (char.IsControl(c) && c != '\n' && c != '\r' && c != '\t')
+			{
+				continue;
+			}
+			builder.Append(c);
+		}
+		return builder.ToString();
+	}
+}

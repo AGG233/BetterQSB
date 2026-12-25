@@ -1,8 +1,11 @@
 ﻿using HarmonyLib;
 using QSB.EchoesOfTheEye.DreamLantern.Messages;
 using QSB.EchoesOfTheEye.DreamLantern.WorldObjects;
+using QSB.ItemSync;
+using QSB.ItemSync.WorldObjects.Items;
 using QSB.Messaging;
 using QSB.Patches;
+using QSB.Player;
 using QSB.WorldSync;
 using UnityEngine;
 
@@ -137,27 +140,24 @@ public class DreamLanternPatches : QSBPatch
 
 		var worldObject = __instance.GetWorldObject<QSBDreamLanternController>();
 
-		if (worldObject.IsGhostLantern || worldObject.DreamLanternItem._lanternType == DreamLanternType.Malfunctioning)
+		if (worldObject.IsGhostLantern || worldObject.DreamLanternItem == null || worldObject.DreamLanternItem._lanternType == DreamLanternType.Malfunctioning)
 		{
 			return true;
 		}
 
 		if (__instance._dirtyFlag_heldByPlayer)
 		{
-			var localHeldItem = Locator.GetToolModeSwapper().GetItemCarryTool().GetHeldItem();
-			var heldByLocalPlayer = localHeldItem != null && (DreamLanternItem)localHeldItem == worldObject.DreamLanternItem;
-			// Only change to VM group when the local player is holding, not remote players
-			if (heldByLocalPlayer)
-			{
-				if (__instance._worldModelGroup != null)
-				{
-					__instance._worldModelGroup.SetActive(!__instance._heldByPlayer);
-				}
+			// held by the local player -> view model, everything else -> world model (see IsHeldByLocalPlayer)
+			var useViewModel = __instance._heldByPlayer && IsHeldByLocalPlayer(worldObject);
 
-				if (__instance._viewModelGroup != null)
-				{
-					__instance._viewModelGroup.SetActive(__instance._heldByPlayer);
-				}
+			if (__instance._worldModelGroup != null)
+			{
+				__instance._worldModelGroup.SetActive(!useViewModel);
+			}
+
+			if (__instance._viewModelGroup != null)
+			{
+				__instance._viewModelGroup.SetActive(useViewModel);
 			}
 		}
 
@@ -248,6 +248,29 @@ public class DreamLanternPatches : QSBPatch
 
 		__instance.ClearDirtyFlags();
 		return false;
+	}
+
+	/// <summary>
+	/// is the local player carrying this lantern? on a local pickup SetHeldByPlayer runs before ItemTool has
+	/// recorded the item, so ask the item sync first and only fall back to the carry tool.
+	/// </summary>
+	private static bool IsHeldByLocalPlayer(QSBDreamLanternController worldObject)
+	{
+		var item = worldObject.DreamLanternItem;
+		if (item == null)
+		{
+			return false;
+		}
+
+		if (item.TryGetWorldObject<QSBDreamLanternItem>(out var qsbItem) && qsbItem.ItemState.State == ItemStateType.Held)
+		{
+			return qsbItem.ItemState.HoldingPlayer == QSBPlayerManager.LocalPlayer;
+		}
+
+		var toolModeSwapper = Locator.GetToolModeSwapper();
+		var carryTool = toolModeSwapper != null ? toolModeSwapper.GetItemCarryTool() : null;
+		var localHeldItem = carryTool != null ? carryTool.GetHeldItem() : null;
+		return localHeldItem != null && localHeldItem == item;
 	}
 
 	#region flare stuff

@@ -64,6 +64,30 @@
       "value": false,
       "tooltip": "If disabled, the planet icon shown for each player will be replaced by a question mark (?) in thematically appropriate situations."
     },
+    "Extra Artifacts": {
+      "type": "separator"
+    },
+    "extraArtifacts": {
+      "title": "Extra Stranger Artifacts",
+      "type": "toggle",
+      "value": false,
+      "tooltip": "THE HOST DECIDES THIS FOR EVERYONE. Makes every artifact in the Stranger pickable multiple times, so larger groups can all take one. The artifact still looks like a single artifact until all of its uses are taken. Changes apply immediately. Each spot holds 5 uses."
+    },
+    "Spectate": {
+      "type": "separator"
+    },
+    "spectateFollowView": {
+      "title": "Spectate: Follow Target View",
+      "type": "toggle",
+      "value": true,
+      "tooltip": "If enabled, spectating starts by following the target player's own view direction. Press T while spectating to switch between following their view and a free-look camera at any time."
+    },
+    "companionBindings": {
+      "title": "Multiplayer shortcuts",
+      "type": "text",
+      "value": "V,B,H,T,LeftArrow,RightArrow,N,G,R,CapsLock,LeftAlt,F7,F8,F9",
+      "tooltip": "Invisibility, spectate, hold mode, view, previous, next, notebook, SOS, radio tracking, push to talk, private, mode, mute, settings. Use unique Unity Input System key names."
+    },
     "textChatInput": {
       "title": "Text Chat Input",
       "type": "toggle",

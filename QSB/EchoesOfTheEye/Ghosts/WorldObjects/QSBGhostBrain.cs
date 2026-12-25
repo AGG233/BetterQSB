@@ -208,9 +208,7 @@ public class QSBGhostBrain : WorldObject<GhostBrain>, IGhostObject
 		AttachedObject._effects.OnCallForHelp += AttachedObject.OnCallForHelp;
 		_data.reducedFrights_allowChase = AttachedObject._reducedFrights_allowChase;
 		AttachedObject._controller.SetLanternConcealed(AttachedObject._startWithLanternConcealed, false);
-		AttachedObject._intruderConfirmedBySelf = false;
-		AttachedObject._intruderConfirmPending = false;
-		AttachedObject._intruderConfirmTime = 0f;
+		ResetIntruderConfirmation();
 
 		for (var i = 0; i < AttachedObject._actions.Length; i++)
 		{
@@ -234,11 +232,16 @@ public class QSBGhostBrain : WorldObject<GhostBrain>, IGhostObject
 
 	public void TabulaRasa()
 	{
+		ResetIntruderConfirmation();
+		_data.TabulaRasa();
+	}
+
+	private void ResetIntruderConfirmation()
+	{
 		AttachedObject._intruderConfirmedBySelf = false;
 		AttachedObject._intruderConfirmPending = false;
 		AttachedObject._intruderConfirmTime = 0f;
 		AttachedObject._playResponseAudio = false;
-		_data.TabulaRasa();
 	}
 
 	public void Die()
@@ -417,21 +420,33 @@ public class QSBGhostBrain : WorldObject<GhostBrain>, IGhostObject
 			return;
 		}
 
-		if (!AttachedObject._intruderConfirmPending
-			&& (_data.threatAwareness > GhostData.ThreatAwareness.EverythingIsNormal || _data.players.Values.Any(x => x.playerLocation.distance < 20f) || _data.players.Values.Any(x => x.sensor.isPlayerIlluminatedByUs))
-			&& (_data.players.Values.Any(x => x.sensor.isPlayerVisible) || _data.players.Values.Any(x => x.sensor.inContactWithPlayer)))
+		var hasTarget = _data.interestedPlayer?.player.ActiveDreamLantern != null;
+		if (hasTarget && !AttachedObject._intruderConfirmPending
+			&& (_data.threatAwareness > GhostData.ThreatAwareness.EverythingIsNormal || _data.ActivePlayers.Any(x => x.playerLocation.distance < 20f) || _data.ActivePlayers.Any(x => x.sensor.isPlayerIlluminatedByUs))
+			&& (_data.ActivePlayers.Any(x => x.sensor.isPlayerVisible) || _data.ActivePlayers.Any(x => x.sensor.inContactWithPlayer)))
 		{
 			AttachedObject._intruderConfirmedBySelf = true;
 			AttachedObject._intruderConfirmPending = true;
-			var closestPlayer = _data.players.Values.MinBy(x => x.playerLocation.distance);
+			var closestPlayer = _data.ActivePlayers.MinBy(x => x.playerLocation.distance);
 			var num = Mathf.Lerp(0.1f, 1.5f, Mathf.InverseLerp(5f, 25f, closestPlayer.playerLocation.distance));
 			AttachedObject._intruderConfirmTime = Time.time + num;
 		}
 
 		if (AttachedObject._intruderConfirmPending && Time.time > AttachedObject._intruderConfirmTime)
 		{
+			if (!hasTarget && AttachedObject._intruderConfirmedBySelf)
+			{
+				ResetIntruderConfirmation();
+				return;
+			}
+
+			// A ghost can hear a call without having a target of its own.
+			AttachedObject._intruderConfirmPending = false;
 			AttachedObject.EscalateThreatAwareness(GhostData.ThreatAwareness.IntruderConfirmed);
-			OnIdentifyIntruder.Invoke(AttachedObject, _data);
+			if (hasTarget)
+			{
+				OnIdentifyIntruder.Invoke(AttachedObject, _data);
+			}
 		}
 	}
 
@@ -570,7 +585,7 @@ public class QSBGhostBrain : WorldObject<GhostBrain>, IGhostObject
 
 	public void OnCallForHelp()
 	{
-		if (AttachedObject._helperGhosts != null)
+		if (_data.interestedPlayer != null && AttachedObject._helperGhosts != null)
 		{
 			for (var i = 0; i < AttachedObject._helperGhosts.Length; i++)
 			{
@@ -587,14 +602,24 @@ public class QSBGhostBrain : WorldObject<GhostBrain>, IGhostObject
 
 	public void OnExitDreamWorld(PlayerInfo player)
 	{
-		AttachedObject._controller.GetDreamLanternController().enabled = false;
-		_data.OnPlayerExitDreamWorld(player);
-
-		if (QSBPlayerManager.PlayerList.All(x => !x.InDreamWorld))
+		var empty = QSBPlayerManager.PlayerList.All(x => !x.InDreamWorld);
+		if (empty || _data.interestedPlayer?.player == player)
 		{
+			if (AttachedObject._intruderConfirmPending)
+			{
+				ResetIntruderConfirmation();
+			}
+
+			// End the action before clearing the target its exit handler may use.
+			ChangeAction(null);
+		}
+
+		_data.OnPlayerExitDreamWorld(player);
+		if (empty)
+		{
+			AttachedObject._controller.GetDreamLanternController().enabled = false;
 			DebugLog.DebugWrite($"No one left in dreamworld - disabling ghost");
 			AttachedObject.enabled = false;
-			ChangeAction(null);
 		}
 	}
 }

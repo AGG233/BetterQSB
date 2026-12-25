@@ -18,6 +18,10 @@ public class GrabRemotePlayerMessage : QSBWorldObjectMessage<QSBGhostGrabControl
 	{
 		var allGhosts = QSBWorldSync.GetWorldObjects<QSBGhostBrain>();
 		var owningGhost = allGhosts.First(x => x.AttachedObject._controller == WorldObject.AttachedObject._effects._controller);
-		WorldObject.GrabPlayer(Data.speed, owningGhost._data.players[QSBPlayerManager.GetPlayer(Data.playerId)], true);
+		var player = QSBPlayerManager.GetPlayer(Data.playerId);
+		if (player != null && owningGhost._data.players.TryGetValue(player, out var target))
+		{
+			WorldObject.GrabPlayer(Data.speed, target, true);
+		}
 	}
 }

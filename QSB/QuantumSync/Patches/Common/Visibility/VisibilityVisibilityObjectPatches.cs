@@ -23,7 +23,7 @@ public class VisibilityVisibilityObjectPatches : QSBPatch
         var point = __instance.transform.TransformPoint(__instance._localIlluminationOffset);
         var (localFlashlight, playerFlashlights) = QSBPlayerManager.GetPlayerFlashlights();
 
-        if (localFlashlight.CheckIlluminationAtPoint(point, __instance._illuminationRadius))
+        if (localFlashlight != null && localFlashlight.CheckIlluminationAtPoint(point, __instance._illuminationRadius))
         {
             __result = true;
             return false;

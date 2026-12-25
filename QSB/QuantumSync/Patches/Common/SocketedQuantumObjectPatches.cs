@@ -91,10 +91,7 @@ public class SocketedQuantumObjectPatches : QSBPatch
 			TestSocketMove = false;
 			if (skipInstantVisibilityCheck)
 			{
-				if (__instance.GetWorldObject<QSBSocketedQuantumObject>().ControllingPlayer == QSBPlayerManager.LocalPlayerId)
-				{
-					__instance.GetWorldObject<QSBSocketedQuantumObject>().SendMessage(new SocketStateChangeMessage(list[index].GetWorldObject<QSBQuantumSocket>().ObjectId, __instance.transform.localRotation));
-				}
+				SendSocketState(__instance, list[index]);
 				__result = true;
 				return false;
 			}
@@ -125,10 +122,7 @@ public class SocketedQuantumObjectPatches : QSBPatch
 
 			if (!socketNotSuitable)
 			{
-				if (__instance.GetWorldObject<QSBSocketedQuantumObject>().ControllingPlayer == QSBPlayerManager.LocalPlayerId)
-				{
-					__instance.GetWorldObject<QSBSocketedQuantumObject>().SendMessage(new SocketStateChangeMessage(list[index].GetWorldObject<QSBQuantumSocket>().ObjectId, __instance.transform.localRotation));
-				}
+				SendSocketState(__instance, list[index]);
 				__result = true;
 				return false;
 			}
@@ -168,7 +162,6 @@ public class SocketedQuantumObjectPatches : QSBPatch
 		}
 
 		var objectWorldObject = __instance.GetWorldObject<QSBSocketedQuantumObject>();
-		var socketWorldObject = socket.GetWorldObject<QSBQuantumSocket>();
 
 		if (objectWorldObject == null)
 		{
@@ -176,7 +169,34 @@ public class SocketedQuantumObjectPatches : QSBPatch
 			return;
 		}
 
-		if (objectWorldObject.ControllingPlayer != QSBPlayerManager.LocalPlayerId)
+		SendSocketState(__instance, socket);
+	}
+
+	/// <summary>
+	/// tell the other clients about a socket move, using the local rotation of the object at the time
+	/// of the move. the shrine is excluded: it rotates right after its socket change, so its message
+	/// is sent by QuantumShrinePatches once the final rotation is known.
+	/// </summary>
+	private static void SendSocketState(SocketedQuantumObject __instance, QuantumSocket socket)
+	{
+		if (__instance is QuantumShrine || socket == null)
+		{
+			return;
+		}
+
+		if (!QSBWorldSync.AllObjectsReady)
+		{
+			return;
+		}
+
+		var objectWorldObject = __instance.GetWorldObject<QSBSocketedQuantumObject>();
+		if (objectWorldObject == null || objectWorldObject.ControllingPlayer != QSBPlayerManager.LocalPlayerId)
+		{
+			return;
+		}
+
+		var socketWorldObject = socket.GetWorldObject<QSBQuantumSocket>();
+		if (socketWorldObject == null)
 		{
 			return;
 		}

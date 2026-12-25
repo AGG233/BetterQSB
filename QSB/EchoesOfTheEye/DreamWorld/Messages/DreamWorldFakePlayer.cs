@@ -5,6 +5,7 @@ using QSB.Patches;
 using QSB.Player;
 using QSB.Utility;
 using System.Collections.Generic;
+using System.Linq;
 using UnityEngine;
 
 namespace QSB.EchoesOfTheEye.DreamWorld.Messages;
@@ -13,8 +14,40 @@ public class DreamWorldFakePlayer : MonoBehaviour
 {
 	private static readonly List<DreamWorldFakePlayer> _instances = new();
 
+	internal static bool Restore(PlayerInfo player, DreamSleepPose pose)
+	{
+		if (pose.Campfire == DreamArrivalPoint.Location.Undefined)
+		{
+			return false;
+		}
+
+		var campfire = Locator.GetDreamCampfire(pose.Campfire);
+		if (campfire == null)
+		{
+			return false;
+		}
+
+		Create(player);
+		var sleeper = _instances.FirstOrDefault(x => x._player == player);
+		if (sleeper != null)
+		{
+			sleeper.transform.SetParent(campfire.transform, false);
+			sleeper.transform.localPosition = pose.Position;
+			sleeper.transform.localRotation = pose.Rotation;
+			return true;
+		}
+
+		return false;
+	}
+
 	public static void Create(PlayerInfo player)
 	{
+		if (player == null || player.Body == null || player.TransformSync == null
+			|| _instances.Any(x => x._player == player))
+		{
+			return;
+		}
+
 		var go = new GameObject($"player {player} DreamWorldFakePlayer");
 		go.SetActive(false);
 		go.AddComponent<DreamWorldFakePlayer>()._player = player;
@@ -27,12 +60,26 @@ public class DreamWorldFakePlayer : MonoBehaviour
 		{
 			if (dreamWorldFakePlayer._player == player)
 			{
+				// Destroy is deferred until the end of the frame. Allow immediate re-entry.
+				dreamWorldFakePlayer._player = null;
 				Destroy(dreamWorldFakePlayer.gameObject);
 			}
 		}
 	}
 
+	public static void SetInvisible(PlayerInfo player, bool invisible)
+	{
+		foreach (var sleeper in _instances)
+		{
+			if (sleeper._player == player && sleeper._model != null)
+			{
+				sleeper._model.SetActive(!invisible);
+			}
+		}
+	}
+
 	private PlayerInfo _player;
+	private GameObject _model;
 
 	private void Awake()
 	{
@@ -66,7 +113,16 @@ public class DreamWorldFakePlayer : MonoBehaviour
 		).gameObject;
 		Destroy(REMOTE_ItemCarryTool);
 
-		fakePlayer.SetActive(true);
+		// The clone can inherit the remote body's renderer overrides.
+		if (_player.IsInvisible)
+		{
+			foreach (var renderer in fakePlayer.GetComponentsInChildren<Renderer>(true))
+			{
+				renderer.forceRenderingOff = false;
+			}
+		}
+		_model = fakePlayer;
+		_model.SetActive(!_player.IsInvisible);
 
 		#endregion
 	}

@@ -49,7 +49,7 @@ public class PlayerBox : MonoBehaviour
 		var inShip = _player.IsInShip;
 		var currentSprite = InfoImage.sprite;
 
-		if (isDead)
+		if (isDead || (_player.SignalLost && !_player.IsLocalPlayer))
 		{
 			SetSprite(MultiplayerHUDManager.DeadSprite);
 			return;

@@ -396,7 +396,7 @@ public class QSBNomaiTranslatorProp : MonoBehaviour
 			if (flag2)
 			{
 				StopTranslating();
-				_nomaiTextComponent.SetAsTranslated(_currentTextID);
+				// A remote prop is visual only. SetAsTranslatedMessage commits the actual text ID.
 				if (text.Contains("</i>") || text.Contains("</b>") || text.Contains("</u>") || text.Contains("</size>"))
 				{
 					flag = true;

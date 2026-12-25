@@ -1,16 +1,20 @@
-﻿using OWML.Common;
+using OWML.Common;
 using QSB.Animation.Player;
 using QSB.API.Messages;
 using QSB.Audio;
 using QSB.ClientServerStateSync;
+using QSB.EchoesOfTheEye.DreamWorld.Messages;
 using QSB.HUD;
 using QSB.Messaging;
 using QSB.ModelShip;
 using QSB.Patches;
 using QSB.Player.Messages;
 using QSB.Player.TransformSync;
+using QSB.QuantumSync;
 using QSB.QuantumSync.WorldObjects;
+using QSB.RespawnSync;
 using QSB.ShipSync;
+using QSB.WorldSync;
 using QSB.Tools;
 using QSB.Utility;
 using System.Collections.Generic;
@@ -34,12 +38,21 @@ public partial class PlayerInfo
 	public ClientState State { get; set; }
 	public EyeState EyeState { get; set; }
 	public bool IsDead { get; set; }
+	// Late joiners receive the client state without the earlier death event.
+	internal bool IsDeadOrAwaitingRespawn => IsDead || State == ClientState.DeadInSolarSystem;
 	public bool IsReady { get; set; }
 	public bool IsInMoon { get; set; }
 	public bool IsInShrine { get; set; }
 	public bool IsInEyeShuttle { get; set; }
 	public bool IsInShip { get; set; }
 	public bool IsInCloak { get; set; }
+	/// <summary>
+	/// Hide the remote model and suppress quantum observation and personal lights.
+	/// see <see cref="PlayerInterference"/> for the actual filtering.
+	/// </summary>
+	public bool IsInvisible => ManualInvisible || SignalLost;
+	internal bool ManualInvisible { get; private set; }
+	internal bool SignalLost { get; private set; }
 	public bool IsInBramble { get; set; }
 	public IQSBQuantumObject EntangledObject { get; set; }
 	public QSBPlayerAudioController AudioController { get; set; }
@@ -68,12 +81,21 @@ public partial class PlayerInfo
 			AnimationSync.Reset();
 		}
 
+		InformationRevision++;
+		_remoteStateRevision++;
 		EyeState = default;
 		IsDead = default;
 		IsReady = default;
 		IsInMoon = default;
 		IsInShrine = default;
 		IsInEyeShuttle = default;
+		IsInShip = default;
+		IsInCloak = default;
+		IsInBramble = default;
+		RestorePersonalLights();
+		ManualInvisible = false;
+		SignalLost = false;
+		_sceneVisible = true;
 		EntangledObject = default;
 
 		CurrentCharacterDialogueTree = default;
@@ -95,11 +117,14 @@ public partial class PlayerInfo
 
 	public void UpdateObjectsFromStates()
 	{
-		FlashLight.UpdateState(FlashlightActive && Visible);
-		Translator.ChangeEquipState(TranslatorEquipped);
-		ProbeLauncherTool.ChangeEquipState(LocalProbeLauncherEquipped);
-		Signalscope.ChangeEquipState(SignalscopeEquipped);
-		AnimationSync.SetSuitState(SuitedUp);
+		// the QSB tool objects only exist on remote bodies - every lookup here can
+		// legitimately return null (the local player has none), so never let that throw.
+		// invisible players never show a flashlight - neither to other players, nor to the world
+		FlashLight?.UpdateState(FlashlightActive && Visible && !IsInvisible);
+		Translator?.ChangeEquipState(TranslatorEquipped);
+		ProbeLauncherTool?.ChangeEquipState(LocalProbeLauncherEquipped);
+		Signalscope?.ChangeEquipState(SignalscopeEquipped);
+		AnimationSync?.SetSuitState(SuitedUp);
 	}
 
 	public void UpdateStatesFromObjects()
@@ -145,40 +170,132 @@ public partial class PlayerInfo
 		return tool;
 	}
 
-	public void SetVisible(bool visible, float seconds = 0)
+	// Story sequences, death fades and manual invisibility have independent lifetimes.
+	private bool _sceneVisible = true;
+
+	internal void HideMinimapMarker()
 	{
-		if (IsLocalPlayer)
+		if (MinimapPlayerMarker != null)
+		{
+			MinimapPlayerMarker.GetComponent<MeshRenderer>().enabled = false;
+		}
+	}
+
+	public void SetInvisible(bool invisible)
+	{
+		var wasInvisible = IsInvisible;
+		ManualInvisible = invisible;
+		RefreshInvisibility(wasInvisible);
+	}
+
+	// Signal loss follows this observer's finale. It must survive state resyncs
+	// and must never be sent as a player's manual mode.
+	internal void SetSignalLost(bool lost)
+	{
+		var wasInvisible = IsInvisible;
+		SignalLost = lost;
+		RefreshInvisibility(wasInvisible);
+	}
+
+	private void RefreshInvisibility(bool wasInvisible)
+	{
+		if (IsInvisible == wasInvisible)
 		{
 			return;
 		}
 
-		if (!_ditheringAnimator)
+		if (IsInvisible)
 		{
-			DebugLog.ToConsole($"Warning - {PlayerId}.DitheringAnimator is null!", MessageType.Warning);
-			return;
-		}
-
-		_ditheringAnimator.SetVisible(visible, seconds);
-		if (!visible)
-		{
-			FlashLight.UpdateState(false);
+			HideMinimapMarker();
+			FlashlightActive = false;
+			HidePersonalLights();
 		}
 		else
 		{
-			FlashLight.UpdateState(FlashlightActive);
+			RestorePersonalLights();
 		}
+
+		if (!IsLocalPlayer)
+		{
+			ApplyInvisibility();
+			DreamWorldFakePlayer.SetInvisible(this, IsInvisible);
+		}
+	}
+
+	internal void ApplyInvisibility()
+	{
+		if (_ditheringAnimator != null)
+		{
+			_ditheringAnimator.SetInvisible(IsInvisible);
+			FlashLight?.UpdateState(Visible && FlashlightActive);
+		}
+	}
+
+	public void SetVisible(bool visible, float seconds = 0)
+	{
+		_sceneVisible = visible;
+		RefreshVisibility(seconds);
+	}
+
+	internal void RefreshVisibility(float seconds = 0)
+	{
+		if (IsLocalPlayer || !_ditheringAnimator)
+		{
+			return;
+		}
+
+		var visible = _sceneVisible && !IsDead;
+		_ditheringAnimator.SetVisible(visible, seconds);
+		FlashLight?.UpdateState(visible && !IsInvisible && FlashlightActive);
+	}
+
+	internal int InformationRevision;
+	private int _remoteStateRevision;
+
+	internal void SyncRemoteState(ClientState state)
+	{
+		var scene = QSBSceneManager.SceneRevision;
+		var revision = ++_remoteStateRevision;
+		State = state;
+		if (state != ClientState.DeadInSolarSystem)
+		{
+			if (IsDead)
+			{
+				RespawnManager.Instance?.OnPlayerRespawn(this);
+			}
+			return;
+		}
+
+		// A player can leave, revive or change scenes before the join finishes.
+		bool Stale() => scene != QSBSceneManager.SceneRevision
+			|| revision != _remoteStateRevision || TransformSync == null
+			|| State != ClientState.DeadInSolarSystem || !QSBPlayerManager.PlayerList.Contains(this);
+		Delay.RunWhen(() => Stale() || QSBWorldSync.AllObjectsReady, () =>
+		{
+			if (!Stale())
+			{
+				RespawnManager.Instance?.SyncDeadPlayer(this);
+			}
+		});
 	}
 
 	public void Die()
 	{
 		IsDead = true;
-		SetVisible(false, 1);
+		HideMinimapMarker();
+		QuantumManager.OnRemoveProbeSnapshot(this);
+		RefreshVisibility(1);
 	}
 
 	public void Revive()
 	{
+		_remoteStateRevision++;
+		if (!IsLocalPlayer && State == ClientState.DeadInSolarSystem)
+		{
+			State = ClientState.AliveInSolarSystem;
+		}
 		IsDead = false;
-		SetVisible(true, 1);
+		RefreshVisibility(1);
 	}
 
 	// internal for RequestStateResyncMessage

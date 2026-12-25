@@ -8,12 +8,66 @@ using QSB.Tools.ProbeLauncherTool;
 using QSB.Tools.ProbeLauncherTool.WorldObjects;
 using QSB.Tools.ProbeTool;
 using QSB.Utility;
+using System.Collections.Generic;
 using UnityEngine;
 
 namespace QSB.Player;
 
 public partial class PlayerInfo
 {
+	// A probe can be launched or retrieved while its owner is invisible. Suppress
+	// its rendering without changing the light animation or the detector volume.
+	private readonly Dictionary<Light, int> _personalLightMasks = new();
+
+	internal void HidePersonalLights()
+	{
+		if (!IsInvisible)
+		{
+			return;
+		}
+
+		if (IsLocalPlayer && ThrusterLightTracker != null)
+		{
+			foreach (var light in ThrusterLightTracker._thrusterLights)
+			{
+				HideLight(light);
+			}
+		}
+
+		var probe = IsLocalPlayer ? (ILightSource)Locator.GetProbe() : Probe;
+		if (probe is Component component && component != null)
+		{
+			foreach (var light in probe.GetLights())
+			{
+				if (light != null)
+				{
+					HideLight(light.GetLight());
+				}
+			}
+		}
+	}
+
+	private void HideLight(Light light)
+	{
+		if (light != null && !_personalLightMasks.ContainsKey(light))
+		{
+			_personalLightMasks.Add(light, light.cullingMask);
+			light.cullingMask = 0;
+		}
+	}
+
+	private void RestorePersonalLights()
+	{
+		foreach (var pair in _personalLightMasks)
+		{
+			if (pair.Key != null)
+			{
+				pair.Key.cullingMask = pair.Value;
+			}
+		}
+		_personalLightMasks.Clear();
+	}
+
 	public GameObject ProbeBody { get; set; }
 	public QSBSurveyorProbe Probe { get; set; }
 	public QSBFlashlight FlashLight => CameraBody == null ? null : CameraBody.GetComponentInChildren<QSBFlashlight>();

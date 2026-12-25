@@ -1,4 +1,4 @@
-﻿using HarmonyLib;
+using HarmonyLib;
 using OWML.Common;
 using QSB.ConversationSync.Messages;
 using QSB.ConversationSync.WorldObjects;
@@ -17,8 +17,12 @@ public class ConversationPatches : QSBPatch
 
 	[HarmonyPrefix]
 	[HarmonyPatch(typeof(DialogueConditionManager), nameof(DialogueConditionManager.SetConditionState))]
-	public static void SetConditionState(string conditionName, bool conditionState) =>
+	public static void SetConditionState(string conditionName, bool conditionState)
+	{
+		if (Remote || Companion.KnowledgeProgressPolicy.SuppressCondition(conditionName)) return;
+
 		new DialogueConditionMessage(conditionName, conditionState).Send();
+	}
 
 	[HarmonyPrefix]
 	[HarmonyPatch(typeof(CharacterDialogueTree), nameof(CharacterDialogueTree.StartConversation))]
@@ -143,11 +147,19 @@ public class ConversationPatches : QSBPatch
 
 	[HarmonyPostfix]
 	[HarmonyPatch(typeof(GameSave), nameof(GameSave.SetPersistentCondition))]
-	public static void SetPersistentCondition(string condition, bool state) =>
+	public static void SetPersistentCondition(string condition, bool state)
+	{
+		if (Remote || Companion.KnowledgeProgressPolicy.SuppressCondition(condition)) return;
+
 		new PersistentConditionMessage(condition, state).Send();
+	}
 
 	[HarmonyPrefix]
 	[HarmonyPatch(typeof(DialogueConditionManager), nameof(DialogueConditionManager.AddCondition))]
-	public static void AddCondition(string conditionName, bool conditionState) =>
+	public static void AddCondition(string conditionName, bool conditionState)
+	{
+		if (Remote || Companion.KnowledgeProgressPolicy.SuppressCondition(conditionName)) return;
+
 		new DialogueConditionMessage(conditionName, conditionState).Send();
+	}
 }

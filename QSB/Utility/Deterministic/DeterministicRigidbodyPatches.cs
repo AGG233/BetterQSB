@@ -1,6 +1,7 @@
-﻿using HarmonyLib;
+using HarmonyLib;
 using OWML.Utils;
 using QSB.Patches;
+using System;
 using System.Collections.Generic;
 using UnityEngine;
 
@@ -22,56 +23,78 @@ public static class DeterministicRigidbodyPatches
 	[HarmonyPatch(nameof(OWRigidbody.Awake))]
 	private static bool Awake(OWRigidbody __instance)
 	{
-		__instance._transform = __instance.transform;
-
-		// ADDED
-		DeterministicManager.ParentCache.Add(__instance._transform, (__instance._transform.GetSiblingIndex(), __instance._transform.parent));
-
-		if (!__instance._scaleRoot)
+		try
 		{
-			__instance._scaleRoot = __instance._transform;
+			__instance._transform = __instance.transform;
+
+			// ADDED
+			if (!DeterministicManager.ParentCache.ContainsKey(__instance._transform))
+			{
+				DeterministicManager.ParentCache.Add(__instance._transform, (__instance._transform.GetSiblingIndex(), __instance._transform.parent));
+			}
+
+			if (!__instance._scaleRoot)
+			{
+				__instance._scaleRoot = __instance._transform;
+			}
+
+			// Capture and queue the original parent before any step that can throw.
+			// If initialization fails below, the repair path must still keep the
+			// deterministic unparent deferred until Start.
+			__instance._origParent = __instance._transform.parent;
+			__instance._origParentBody = __instance._origParent ? __instance._origParent.GetAttachedOWRigidbody() : null;
+			DeferUnparent(__instance);
+
+			CenterOfTheUniverse.TrackRigidbody(__instance);
+			__instance._offsetApplier = __instance.gameObject.GetAddComponent<CenterOfTheUniverseOffsetApplier>();
+			__instance._offsetApplier.Init(__instance);
+			if (__instance._simulateInSector)
+			{
+				__instance._simulateInSector.OnSectorOccupantsUpdated += __instance.OnSectorOccupantsUpdated;
+			}
+
+			// REMOVED
+			/*if (__instance._transform.parent != null)
+			{
+				__instance._transform.parent = null;
+			}*/
+
+			__instance._rigidbody = __instance.GetRequiredComponent<Rigidbody>();
+			__instance._rigidbody.interpolation = RigidbodyInterpolation.None;
+
+			if (!__instance._autoGenerateCenterOfMass)
+			{
+				__instance._rigidbody.centerOfMass = __instance._centerOfMass;
+			}
+
+			if (__instance.IsSimulatedKinematic())
+			{
+				__instance.EnableKinematicSimulation();
+			}
+
+			__instance._origCenterOfMass = __instance.RunningKinematicSimulation() ? __instance._kinematicRigidbody.centerOfMass : __instance._rigidbody.centerOfMass;
+			__instance._referenceFrame = new ReferenceFrame(__instance);
 		}
-
-		CenterOfTheUniverse.TrackRigidbody(__instance);
-		__instance._offsetApplier = __instance.gameObject.GetAddComponent<CenterOfTheUniverseOffsetApplier>();
-		__instance._offsetApplier.Init(__instance);
-		if (__instance._simulateInSector)
+		catch (Exception ex)
 		{
-			__instance._simulateInSector.OnSectorOccupantsUpdated += __instance.OnSectorOccupantsUpdated;
+			// never let this patch leave a half-initialized rigidbody behind - every FixedUpdate
+			// on such an object throws, which completely destroys the framerate.
+			RigidbodyAwakeSafetyPatch.LogFailure(__instance, ex);
+			if (!RigidbodyAwakeSafetyPatch.TryRepair(__instance))
+			{
+				RigidbodyAwakeSafetyPatch.Isolate(__instance);
+			}
 		}
-
-		__instance._origParent = __instance._transform.parent;
-		__instance._origParentBody = __instance._origParent ? __instance._origParent.GetAttachedOWRigidbody() : null;
-
-		// ADDED
-		if (__instance._transform.parent)
-		{
-			_setParentQueue[__instance] = null;
-		}
-
-		// REMOVED
-		/*if (__instance._transform.parent != null)
-		{
-			__instance._transform.parent = null;
-		}*/
-
-		__instance._rigidbody = __instance.GetRequiredComponent<Rigidbody>();
-		__instance._rigidbody.interpolation = RigidbodyInterpolation.None;
-
-		if (!__instance._autoGenerateCenterOfMass)
-		{
-			__instance._rigidbody.centerOfMass = __instance._centerOfMass;
-		}
-
-		if (__instance.IsSimulatedKinematic())
-		{
-			__instance.EnableKinematicSimulation();
-		}
-
-		__instance._origCenterOfMass = __instance.RunningKinematicSimulation() ? __instance._kinematicRigidbody.centerOfMass : __instance._rigidbody.centerOfMass;
-		__instance._referenceFrame = new ReferenceFrame(__instance);
 
 		return false;
+	}
+
+	internal static void DeferUnparent(OWRigidbody body)
+	{
+		if (body && body._transform && body._transform.parent)
+		{
+			_setParentQueue[body] = null;
+		}
 	}
 
 	[HarmonyPrefix]

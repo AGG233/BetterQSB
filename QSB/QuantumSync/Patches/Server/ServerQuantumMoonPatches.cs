@@ -22,11 +22,12 @@ public class ServerQuantumMoonPatches : QSBPatch
 	{
 		var foundNewPosition = false;
 
-		var playersInQuantumMoon = QSBPlayerManager.PlayerList.Where(x => x.IsInMoon);
+		// invisible players do not take part in quantum observation, including the moon/shrine checks
+		var playersInQuantumMoon = QSBPlayerManager.PlayerList.Where(x => x.IsInMoon && PlayerInterference.CanInfluenceWorld(x));
 		var (_, playersWhoCanSeeQuantumMoon) = QuantumManager.IsVisibleUsingCameraFrustum((ShapeVisibilityTracker)__instance._visibilityTracker, skipInstantVisibilityCheck);
 		var shrineLit = QuantumManager.Shrine != null && QuantumManager.Shrine.IsPlayerInDarkness();
-		var playersInQuantumShrine = QSBPlayerManager.PlayerList.Where(x => x.IsInShrine);
-		var playersNotInQuantumShrine = QSBPlayerManager.PlayerList.Where(x => !x.IsInShrine);
+		var playersInQuantumShrine = QSBPlayerManager.PlayerList.Where(x => x.IsInShrine && PlayerInterference.CanInfluenceWorld(x));
+		var playersNotInQuantumShrine = QSBPlayerManager.PlayerList.Where(x => !x.IsInShrine && PlayerInterference.CanInfluenceWorld(x));
 
 		// If any of the players in the moon are not in the shrine
 		if (playersInQuantumMoon.Any(x => !x.IsInShrine))

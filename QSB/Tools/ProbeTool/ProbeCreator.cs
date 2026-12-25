@@ -29,6 +29,7 @@ public static class ProbeCreator
 		var qsbProbe = REMOTE_Probe_Body.GetComponent<QSBSurveyorProbe>();
 		player.Probe = qsbProbe;
 		qsbProbe.SetOwner(player);
+		player.HidePersonalLights();
 
 		player.ProbeBody = REMOTE_Probe_Body;
 

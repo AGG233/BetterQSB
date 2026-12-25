@@ -1,4 +1,4 @@
-﻿using Cysharp.Threading.Tasks;
+using Cysharp.Threading.Tasks;
 using OWML.Common;
 using QSB.Messaging;
 using QSB.Player;
@@ -41,7 +41,8 @@ public class QSBSocketedQuantumObject : QSBQuantumObject<SocketedQuantumObject>
 		{
 			this.SendMessage(new SocketStateChangeMessage(
 				AttachedObject._occupiedSocket.GetWorldObject<QSBQuantumSocket>().ObjectId,
-				AttachedObject.transform.localRotation)
+				AttachedObject.transform.localRotation,
+				isInitialState: true)
 			{ To = to });
 		}
 	}
@@ -68,22 +69,15 @@ public class QSBSocketedQuantumObject : QSBQuantumObject<SocketedQuantumObject>
 
 		AttachedObject.MoveToSocket(socket);
 
+		// the message carries the object's local rotation at the moment of the move. for the shrine
+		// that is its final rotation: QuantumShrinePatches sends the message after the 120 degree
+		// rotation instead of before it. MoveToLocalRotation before moving the entangled player keeps
+		// the player's relative pose identical to the owner's.
+		AttachedObject.transform.localRotation = localRotation;
+
 		if (wasEntangled)
 		{
 			component.MoveToRelativeLocation(location, AttachedObject.transform);
-		}
-
-		if (QuantumManager.Shrine != AttachedObject)
-		{
-			AttachedObject.transform.localRotation = localRotation;
-		}
-		else
-		{
-			var playerToShrine = QSBPlayerManager.GetPlayer(playerId).Body.transform.position - AttachedObject.transform.position;
-			var projectOnPlace = Vector3.ProjectOnPlane(playerToShrine, AttachedObject.transform.up);
-			var angle = OWMath.Angle(AttachedObject.transform.forward, projectOnPlace, AttachedObject.transform.up);
-			angle = OWMath.RoundToNearestMultiple(angle, 120f);
-			AttachedObject.transform.rotation = Quaternion.AngleAxis(angle, AttachedObject.transform.up) * AttachedObject.transform.rotation;
 		}
 	}
 }

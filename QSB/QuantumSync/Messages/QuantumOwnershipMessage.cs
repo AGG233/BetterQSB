@@ -1,12 +1,35 @@
-﻿using QSB.Messaging;
+﻿using Mirror;
+using QSB.Messaging;
 using QSB.Player;
 using QSB.QuantumSync.WorldObjects;
+using System.Linq;
 
 namespace QSB.QuantumSync.Messages;
 
 public class QuantumOwnershipMessage : QSBWorldObjectMessage<IQSBQuantumObject, uint>
 {
-	public QuantumOwnershipMessage(uint owner) : base(owner) { }
+	/// <summary>
+	/// only the host sets this, when it has to take ownership away from an existing owner
+	/// (for example because that owner disconnected).
+	/// </summary>
+	public bool ForceTakeover;
+
+	public QuantumOwnershipMessage(uint owner, bool forceTakeover = false) : base(owner)
+	{
+		ForceTakeover = forceTakeover;
+	}
+
+	public override void Serialize(NetworkWriter writer)
+	{
+		base.Serialize(writer);
+		writer.Write(ForceTakeover);
+	}
+
+	public override void Deserialize(NetworkReader reader)
+	{
+		base.Deserialize(reader);
+		ForceTakeover = reader.Remaining > 0 && reader.ReadBool();
+	}
 
 	public override bool ShouldReceive
 	{
@@ -21,12 +44,34 @@ public class QuantumOwnershipMessage : QSBWorldObjectMessage<IQSBQuantumObject, 
 			//		  Message
 			//	   | = 0 | > 0 |
 			// = 0 | No  | Yes |
-			// > 0 | Yes | No  |
+			// > 0 | Yes | Only host (ForceTakeover) |
 			// if Obj==Message then No
 			// Obj
+			//
+			// Everyone may claim an unowned object or release an owned one. After a release every
+			// enabled client sends a claim, so the first claim must win and the rest must be
+			// rejected - accepting all of them (the last claim wins) made two clients both believe
+			// they controlled the object and ran the collapse twice.
+			// A non-zero owner can only be replaced by the host, and only with ForceTakeover set
+			// (used when a player leaves the session while still owning objects).
 
-			return (WorldObject.ControllingPlayer == 0 || Data == 0)
-			       && WorldObject.ControllingPlayer != Data;
+			if (WorldObject.ControllingPlayer == Data)
+			{
+				return false;
+			}
+
+			if (Data == 0)
+			{
+				return WorldObject.ControllingPlayer != 0;
+			}
+
+			if (WorldObject.ControllingPlayer == 0)
+			{
+				return true;
+			}
+
+			var host = QSBPlayerManager.PlayerList.FirstOrDefault();
+			return ForceTakeover && host != null && From == host.PlayerId;
 		}
 	}
 

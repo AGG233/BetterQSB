@@ -1,4 +1,4 @@
-﻿using Mirror;
+using Mirror;
 using OWML.Common;
 using QSB.Audio.Messages;
 using QSB.ClientServerStateSync;
@@ -46,7 +46,15 @@ public static class QSBMessageManager
 
 	public static void Init()
 	{
-		NetworkServer.RegisterHandler<Wrapper>((_, wrapper) => OnServerReceive(wrapper));
+		NetworkServer.RegisterHandler<Wrapper>((conn, wrapper) =>
+		{
+			var msg = wrapper.Msg;
+			if (msg == null || conn.identity == null) return;
+			msg.From = conn.identity.netId;
+			if (!Companion.KnowledgeProgressPolicy.AllowMessage(msg, msg.From)) return;
+			if (msg is HUD.Messages.ChatMessage && Companion.CompanionSession.FinaleActive) return;
+			OnServerReceive(msg);
+		});
 		NetworkClient.RegisterHandler<Wrapper>(wrapper => OnClientReceive(wrapper));
 
 		if (!QSBCore.DebugSettings.LogQSBMessages)
@@ -128,9 +136,18 @@ public static class QSBMessageManager
 			if (msg.From != QSBPlayerManager.LocalPlayerId)
 			{
 				SaveRXTX(msg, false);
+				var previousRemote = QSBPatch.Remote;
 				QSBPatch.Remote = true;
-				msg.OnReceiveRemote();
-				QSBPatch.Remote = false;
+				try
+				{
+					msg.OnReceiveRemote();
+				}
+				finally
+				{
+					// A throwing message handler must not leave Remote=true and make
+					// later local Harmony patches behave as if they were remote.
+					QSBPatch.Remote = previousRemote;
+				}
 			}
 			else
 			{

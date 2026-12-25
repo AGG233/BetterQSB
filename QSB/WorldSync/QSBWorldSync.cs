@@ -5,6 +5,7 @@ using QSB.ConversationSync.Messages;
 using QSB.LogSync;
 using QSB.LogSync.Messages;
 using QSB.Messaging;
+using QSB.Player.Messages;
 using QSB.Player.TransformSync;
 using QSB.TriggerSync.WorldObjects;
 using QSB.Utility;
@@ -120,6 +121,8 @@ public static class QSBWorldSync
 		if (!QSBCore.IsHost)
 		{
 			new RequestInitialStatesMessage().Send();
+			// Refresh player state after loading, even if an earlier request is in flight.
+			QSBMessageManager.Send(new RequestStateResyncMessage());
 		}
 	}
 

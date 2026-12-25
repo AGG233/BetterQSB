@@ -8,7 +8,10 @@ using UnityEngine;
 namespace QSB;
 
 /// <summary>
-/// "TEMPORARY": this is for trying to solve this stupid fucking bug (gorp)
+/// Diagnostic trap for the "a planet got teleported" bug (gorp).
+/// moving a body that carries an AstroObject is legitimate vanilla behaviour in several places (the DLC dream
+/// warp volumes move DreamWorld_Body, the comet gets moved), so this only warns now instead of logging Fatal,
+/// which closes the socket and kills the process.
 /// </summary>
 [HarmonyPatch(typeof(OWRigidbody))]
 public class TeleportingPlanetsPatch : QSBPatch
@@ -21,7 +24,12 @@ public class TeleportingPlanetsPatch : QSBPatch
 	{
 		if (__instance.TryGetComponent<AstroObject>(out var astroObject) && astroObject._name != AstroObject.Name.ProbeCannon)
 		{
-			DebugLog.ToConsole($"AHHHHHHHHH!!!!!!!!!\nPlanet {__instance.name} teleported! Please screenshot this and contact devs!\n{Environment.StackTrace}", MessageType.Fatal);
+			DebugLog.ToConsole(
+				$"Warning - Planet {__instance.name} was moved through OWRigidbody.SetPosition!\n" +
+				$"AstroObject: name {astroObject._name}, type {astroObject._type}, custom name \"{astroObject._customName}\"\n" +
+				$"This is not fatal anymore, but if nobody in the session did anything unusual, please report it together with the stack trace below.\n" +
+				$"{Environment.StackTrace}",
+				MessageType.Warning);
 		}
 	}
 }

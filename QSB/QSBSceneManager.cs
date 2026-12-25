@@ -7,6 +7,9 @@ namespace QSB;
 
 public static class QSBSceneManager
 {
+	// Also changes when reloading the same scene for a new time loop.
+	internal static int SceneRevision { get; private set; }
+
 	public static OWScene CurrentScene => LoadManager.GetCurrentScene();
 
 	public static bool IsInUniverse => CurrentScene.IsUniverseScene();
@@ -31,6 +34,7 @@ public static class QSBSceneManager
 	{
 		LoadManager.OnStartSceneLoad += (originalScene, loadScene) =>
 		{
+			SceneRevision++;
 			DebugLog.DebugWrite($"PRE SCENE LOAD ({originalScene} -> {loadScene})", MessageType.Info);
 			OnPreSceneLoad?.SafeInvoke(originalScene, loadScene);
 		};

@@ -78,6 +78,9 @@ public static class RemotePlayerCreation
 		player.LightSensor.gameObject.GetAddComponent<QSBPlayerLightSensor>();
 
 		PlayerToolsManager.InitRemote(player);
+		// A state resync can arrive before the remote body exists.
+		player.RefreshVisibility();
+		player.ApplyInvisibility();
 
 		/*
 		 * SET UP ROASTING STICK

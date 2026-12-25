@@ -29,13 +29,13 @@ public class RequestGameStateMessage : QSBMessage
 		var factSaves = gameSave.shipLogFactSaves;
 		foreach (var item in factSaves)
 		{
-			new ShipLogFactSaveMessage(item.Value).Send();
+			new ShipLogFactSaveMessage(item.Value) { To = From }.Send();
 		}
 
 		var dictConditions = gameSave.dictConditions;
 		foreach (var item in dictConditions)
 		{
-			new PersistentConditionMessage(item.Key, item.Value).Send();
+			new PersistentConditionMessage(item.Key, item.Value) { To = From }.Send();
 		}
 	});
 }

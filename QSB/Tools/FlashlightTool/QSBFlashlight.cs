@@ -42,6 +42,10 @@ public class QSBFlashlight : MonoBehaviour, ILightSource
 
 		_baseForward = _basePivot.forward;
 		_baseRotation = _basePivot.rotation;
+		if (Player != null)
+		{
+			UpdateState(Player.FlashlightActive && Player.Visible);
+		}
 	}
 
 	public void Init()
@@ -63,7 +67,13 @@ public class QSBFlashlight : MonoBehaviour, ILightSource
 
 	public void UpdateState(bool value)
 	{
-		if (value)
+		// A remote body can receive its initial state before Start links the volume.
+		if (_lightSourceVolume == null)
+		{
+			return;
+		}
+
+		if (value && PlayerInterference.CanInfluenceWorld(Player))
 		{
 			TurnOn();
 		}

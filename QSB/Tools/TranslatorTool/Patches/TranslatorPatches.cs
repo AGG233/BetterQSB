@@ -64,13 +64,13 @@ public class TranslatorPatches : QSBPatch
 		if (OWInput.IsNewlyPressed(InputLibrary.toolOptionUp, InputMode.All))
 		{
 			__instance._scrollRect.verticalNormalizedPosition = Mathf.Clamp01(__instance._scrollRect.verticalNormalizedPosition + num);
-			new TranslatorScrollMessage(__instance._scrollRect.verticalNormalizedPosition).Send();
+			if (!Companion.KnowledgeProgressPolicy.SuppressLocal) new TranslatorScrollMessage(__instance._scrollRect.verticalNormalizedPosition).Send();
 		}
 
 		if (OWInput.IsNewlyPressed(InputLibrary.toolOptionDown, InputMode.All))
 		{
 			__instance._scrollRect.verticalNormalizedPosition = Mathf.Clamp01(__instance._scrollRect.verticalNormalizedPosition - num);
-			new TranslatorScrollMessage(__instance._scrollRect.verticalNormalizedPosition).Send();
+			if (!Companion.KnowledgeProgressPolicy.SuppressLocal) new TranslatorScrollMessage(__instance._scrollRect.verticalNormalizedPosition).Send();
 		}
 
 		__instance._scrollPrompt.SetVisibility(__instance._textField.preferredHeight > __instance._scrollRect.viewport.sizeDelta.y);
@@ -136,7 +136,7 @@ public class TranslatorPatches : QSBPatch
 				__instance._translationTimeElapsed += Time.deltaTime;
 				if (!__instance._isTranslating)
 				{
-					new IsTranslatingMessage(true).Send();
+					if (!Companion.KnowledgeProgressPolicy.SuppressLocal) new IsTranslatingMessage(true).Send();
 					__instance._isTranslating = true;
 					__instance._audioController.PlayTranslateAudio();
 				}

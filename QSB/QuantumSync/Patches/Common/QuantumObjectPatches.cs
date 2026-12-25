@@ -1,8 +1,10 @@
-﻿using HarmonyLib;
+using HarmonyLib;
 using QSB.Messaging;
 using QSB.Patches;
+using QSB.Player;
 using QSB.QuantumSync.Messages;
 using QSB.QuantumSync.WorldObjects;
+using QSB.Spectate;
 using QSB.WorldSync;
 using System.Linq;
 
@@ -14,11 +16,21 @@ public class QuantumObjectPatches : QSBPatch
 	public override QSBPatchTypes Type => QSBPatchTypes.OnClientConnect;
 
 	[HarmonyPrefix]
+	[HarmonyPatch(nameof(QuantumObject.OnSwitchActiveCamera))]
+	public static bool OnSwitchActiveCamera(OWCamera __0) => !SpectateManager.IsSpectateSwitch(__0);
+
+	[HarmonyPrefix]
 	[HarmonyPatch(nameof(QuantumObject.IsLockedByPlayerContact))]
 	public static bool IsLockedByPlayerContact(out bool __result, QuantumObject __instance)
 	{
+		// note: an invisible player still physically stands on the object (and still
+		// rides it when it moves) - entanglement itself is NOT filtered here.
+		// what is filtered is whether their presence counts as "lock": an invisible
+		// player has no flashlight, so only real illumination can lock the object.
 		var playersEntangled = QuantumManager.GetEntangledPlayers(__instance);
-		__result = playersEntangled.Count() != 0 && (__instance.IsIlluminated() || playersEntangled.Any(x => x.FlashlightActive));
+		__result = playersEntangled.Count() != 0
+			&& (__instance.IsIlluminated()
+				|| playersEntangled.Any(x => PlayerInterference.CanInfluenceWorld(x) && x.FlashlightActive));
 		return false;
 	}
 
@@ -60,7 +72,7 @@ public class QuantumObjectPatches : QSBPatch
 		var worldObject = __instance.GetWorldObject<IQSBQuantumObject>();
 		// TODO: this should just be equal to _visibleinprobesnapshot. check if theyre in sync and just go back to using that like we did before
 		var visibleToProbePlayers = worldObject.GetVisibleToProbePlayers();
-		__result = visibleToProbePlayers.Any();
+		__result = visibleToProbePlayers.Any(x => !x.IsDeadOrAwaitingRespawn);
 		return false;
 	}
 }

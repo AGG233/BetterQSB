@@ -1,5 +1,6 @@
 ﻿using QSB.EchoesOfTheEye.Ghosts.Messages;
 using QSB.Messaging;
+using QSB.Player;
 using QSB.Utility;
 using QSB.WorldSync;
 using System;
@@ -64,12 +65,12 @@ public class QSBGhostSensors : WorldObject<GhostSensors>, IGhostObject
 		{
 			var player = pair.Value;
 
-			if (player.player.AssignedSimulationLantern == null)
+			var lanternController = player.player.ActiveDreamLantern;
+			if (lanternController == null)
 			{
 				continue;
 			}
 
-			var lanternController = player.player.AssignedSimulationLantern.AttachedObject.GetLanternController();
 			var playerLightSensor = player.player.LightSensor;
 			player.sensor.isPlayerHoldingLantern = lanternController.IsHeldByPlayer();
 			_data.isIlluminated = AttachedObject._lightSensor.IsIlluminated();
@@ -109,14 +110,14 @@ public class QSBGhostSensors : WorldObject<GhostSensors>, IGhostObject
 			return;
 		}
 
-		var visiblePlayers = _data.players.Values.Where(x => x.sensor.isPlayerVisible || x.sensor.isPlayerHeldLanternVisible || x.sensor.inContactWithPlayer || x.sensor.isPlayerIlluminatedByUs);
+		var visiblePlayers = _data.ActivePlayers.Where(x => x.sensor.isPlayerVisible || x.sensor.isPlayerHeldLanternVisible || x.sensor.inContactWithPlayer || x.sensor.isPlayerIlluminatedByUs);
 
-		if (visiblePlayers.Count() == 0) // no players visible
+		if (!visiblePlayers.Any()) // no players visible
 		{
-			visiblePlayers = _data.players.Values.Where(x => x.sensor.isIlluminatedByPlayer);
+			visiblePlayers = _data.ActivePlayers.Where(x => x.sensor.isIlluminatedByPlayer);
 		}
 
-		if (visiblePlayers.Count() == 0) // no players lighting us
+		if (!visiblePlayers.Any()) // no players lighting us
 		{
 			return;
 		}
@@ -132,9 +133,10 @@ public class QSBGhostSensors : WorldObject<GhostSensors>, IGhostObject
 
 	public void OnEnterContactTrigger(GameObject hitObj)
 	{
-		if (hitObj.CompareTag("PlayerDetector") && _data.localPlayer != null && _data.localPlayer.sensor != null)
+		if (hitObj.CompareTag("PlayerDetector") && QSBPlayerManager.LocalPlayer?.ActiveDreamLantern != null
+			&& _data.players.TryGetValue(QSBPlayerManager.LocalPlayer, out var local))
 		{
-			_data.localPlayer.sensor.inContactWithPlayer = true;
+			local.sensor.inContactWithPlayer = true;
 
 			if (!QSBCore.IsHost)
 			{
@@ -145,9 +147,10 @@ public class QSBGhostSensors : WorldObject<GhostSensors>, IGhostObject
 
 	public void OnExitContactTrigger(GameObject hitObj)
 	{
-		if (hitObj.CompareTag("PlayerDetector") && _data.localPlayer != null && _data.localPlayer.sensor != null)
+		if (hitObj.CompareTag("PlayerDetector") && QSBPlayerManager.LocalPlayer != null
+			&& _data.players.TryGetValue(QSBPlayerManager.LocalPlayer, out var local))
 		{
-			_data.localPlayer.sensor.inContactWithPlayer = false;
+			local.sensor.inContactWithPlayer = false;
 
 			if (!QSBCore.IsHost)
 			{

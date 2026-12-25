@@ -1,4 +1,6 @@
-﻿using HarmonyLib;
+using HarmonyLib;
+using OWML.Common;
+using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Text;
@@ -16,6 +18,9 @@ public static class DeterministicManager
 {
 	private static readonly Harmony _harmony = new(typeof(DeterministicRigidbodyPatches).FullName);
 	private static bool _patched;
+	private static bool _cleanupNeeded;
+
+	public static bool IsPatched => _patched || _cleanupNeeded;
 	
 	public static readonly Dictionary<Transform, (int SiblingIndex, Transform Parent)> ParentCache = new();
 
@@ -25,25 +30,76 @@ public static class DeterministicManager
 		{
 			DebugLog.DebugWrite("cleared deterministic parent cache");
 			ParentCache.Clear();
-			
+
+			if (_cleanupNeeded)
+			{
+				if (!TryUnpatch())
+				{
+					return;
+				}
+
+				_patched = false;
+				_cleanupNeeded = false;
+			}
+
 			if (!_patched)
 			{
-				_harmony.PatchAll(typeof(DeterministicRigidbodyPatches));
-				_patched = true;
+				try
+				{
+					_harmony.PatchAll(typeof(DeterministicRigidbodyPatches));
+					_patched = true;
+					DebugLog.DebugWrite("patched deterministic rigidbodies");
+				}
+				catch (Exception ex)
+				{
+					DebugLog.ToConsole($"Error while patching deterministic rigidbodies: {ex}", MessageType.Error);
+
+					// PatchAll can fail after installing some methods. Remove whatever
+					// this Harmony instance already installed; if cleanup fails, retry
+					// it before the next install instead of pretending we are clean.
+					_patched = false;
+					_cleanupNeeded = !TryUnpatch();
+				}
 			}
 		};
 	}
-	
+
+	private static bool TryUnpatch()
+	{
+		try
+		{
+			_harmony.UnpatchSelf();
+			return true;
+		}
+		catch (Exception ex)
+		{
+			DebugLog.ToConsole($"Error while unpatching deterministic rigidbodies: {ex}", MessageType.Error);
+			return false;
+		}
+	}
+
 	/// <summary>
 	/// unpatch DeterministicRigidbodyPatches so rigidbodies added/activated later dont get counted towards the cache.
 	/// also breaks with e.g. QuantumInstrument since transform is added to the cache twice (once by body and once by instrument)
 	/// </summary>
 	public static void OnWorldObjectsAdded()
 	{
-		if (_patched)
+		if (!_patched && !_cleanupNeeded)
 		{
-			_harmony.UnpatchSelf();
+			return;
+		}
+
+		if (TryUnpatch())
+		{
 			_patched = false;
+			_cleanupNeeded = false;
+		}
+		else
+		{
+			// Keep the installed state and retry cleanup on the next scene/init.
+			// Setting _patched = false here would make the next PatchAll stack a
+			// second set of patches on top of the ones that failed to remove.
+			_cleanupNeeded = true;
 		}
 	}
 

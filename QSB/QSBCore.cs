@@ -19,7 +19,12 @@ using System.Linq;
 using System.Reflection;
 using QSB.API;
 using QSB.BodyCustomization;
+using QSB.EchoesOfTheEye.DreamLantern;
+using QSB.Inputs;
+using QSB.TriggerSync.WorldObjects;
+using QSB.Player;
 using QSB.Player.Messages;
+using QSB.Spectate;
 using UnityEngine;
 using UnityEngine.InputSystem;
 using QSB.Utility.Deterministic;
@@ -68,6 +73,14 @@ public class QSBCore : ModBehaviour
 	public static bool ShipDamage { get; private set; }
 	public static bool ShowExtraHUDElements { get; private set; }
 	public static bool AlwaysShowPlanetIcons { get; private set; }
+
+	/// <summary>
+	/// host setting: let every Stranger artifact be picked up several times <br/>
+	/// see <see cref="EchoesOfTheEye.DreamLantern.ArtifactPool.ArtifactPoolManager"/>
+	/// </summary>
+	public static bool ExtraArtifacts { get; private set; }
+
+
 	public static bool TextChatInput { get; private set; }
 	public static string SkinVariation { get; private set; } = "Default";
 	public static string JetpackVariation { get; private set; } = "Orange";
@@ -79,6 +92,32 @@ public class QSBCore : ModBehaviour
 		? QSBStandaloneProfileManager.SharedInstance
 		: QSBMSStoreProfileManager.SharedInstance;
 	public static readonly DebugSettings DebugSettings = new();
+
+	/// <summary>
+	/// toggle invisibility without changing physics or story triggers
+	/// </summary>
+	public static Key InvisibilityKey { get; private set; } = Key.V;
+
+	/// <summary>
+	/// toggle the observer mode (watch through another player's camera)
+	/// </summary>
+	public static Key SpectateKey { get; private set; } = Key.B;
+
+	/// <summary>
+	/// while spectating: previous player, next player
+	/// </summary>
+	public static Key SpectatePreviousKey { get; private set; } = Key.LeftArrow;
+	public static Key SpectateNextKey { get; private set; } = Key.RightArrow;
+
+	/// <summary>
+	/// while spectating: switch between following the target's view and the free-look camera
+	/// </summary>
+	public static Key SpectateViewKey { get; private set; } = Key.T;
+
+	/// <summary>
+	/// default spectate view mode from the config. true = follow the target's own view direction.
+	/// </summary>
+	public static bool SpectateFollowView { get; private set; } = true;
 
 	public static Assembly QSBNHAssembly = null;
 
@@ -362,6 +401,13 @@ public class QSBCore : ModBehaviour
 	public override void Configure(IModConfig config)
 	{
 		DebugSettings.Update(config);
+		if (!CompanionKeys.Configure(config.GetSettingsValue<string>("companionBindings")))
+			DebugLog.ToConsole("Invalid shortcut list. Keeping previous keys.", MessageType.Warning);
+		InvisibilityKey = CompanionKeys.Get(Key.V);
+		SpectateKey = CompanionKeys.Get(Key.B);
+		SpectateViewKey = CompanionKeys.Get(Key.T);
+		SpectatePreviousKey = CompanionKeys.Get(Key.LeftArrow);
+		SpectateNextKey = CompanionKeys.Get(Key.RightArrow);
 
 		Application.logMessageReceived -= OnDebugLog;
 
@@ -392,6 +438,18 @@ public class QSBCore : ModBehaviour
 		TextChatInput = config.GetSettingsValue<bool>("textChatInput");
 		AlwaysShowPlanetIcons = config.GetSettingsValue<bool>("alwaysShowPlanetIcons");
 
+		ExtraArtifacts = config.GetSettingsValue<bool>("extraArtifacts");
+		var follow = config.GetSettingsValue<bool>("spectateFollowView");
+		if (follow != SpectateFollowView)
+		{
+			SpectateFollowView = follow;
+			var manager = SpectateManager.Instance;
+			if (manager != null && manager.IsSpectating && manager.FollowTargetView != follow)
+			{
+				manager.ToggleViewMode();
+			}
+		}
+
 		SkinVariation = config.GetSettingsValue<string>("skinType");
 		JetpackVariation = config.GetSettingsValue<string>("jetpackType");
 
@@ -399,6 +457,7 @@ public class QSBCore : ModBehaviour
 		{
 			ServerSettingsManager.ServerShowPlayerNames = ShowPlayerNames;
 			ServerSettingsManager.ServerAlwaysShowPlanetIcons = AlwaysShowPlanetIcons;
+			ServerSettingsManager.ServerExtraArtifacts = ExtraArtifacts;
 			new ServerSettingsMessage().Send();
 		}
 
@@ -408,11 +467,107 @@ public class QSBCore : ModBehaviour
 		}
 	}
 
+	private void OnGUI()
+	{
+		if (!IsInMultiplayer) return;
+		QSBInflationTrigger.Current?.Draw();
+		if (!CompanionCode.Unlocked || !OWTime.IsPaused() || Companion.CompanionSession.FinaleActive) return;
+		var enabled = Companion.CompanionSession.Enabled;
+		var label = Companion.CompanionSession.Chinese ? "无剧透陪玩模式" : "Companion mode";
+		if (GUI.Button(new Rect(20, Screen.height - 72, 245, 42), label + (enabled ? "  ON" : "  OFF")))
+			Companion.CompanionSession.SetEnabled(!enabled);
+	}
+
 	private void Update()
 	{
 		if (_steamworksInitialized)
 		{
 			SteamAPI.RunCallbacks();
+		}
+
+		QSBInflationTrigger.Current?.Tick();
+		Companion.CompanionSession.Tick();
+		CompanionCode.Update();
+		if (CompanionCode.Unlocked && Companion.CompanionSession.CanType && !Companion.CompanionSession.BlockShortcuts
+			&& PressedThisFrame(CompanionKeys.Get(Key.F7)))
+		{
+			Companion.CompanionSession.SetEnabled(!Companion.CompanionSession.Enabled);
+			PlayerStatusHUD.Notify(Companion.CompanionSession.Chinese
+				? (Companion.CompanionSession.Enabled ? "已开启陪玩模式" : "已关闭陪玩模式")
+				: (Companion.CompanionSession.Enabled ? "Companion mode ON" : "Companion mode OFF"));
+		}
+		if (!Companion.CompanionSession.Enabled || Companion.CompanionSession.BlockShortcuts)
+		{
+			return;
+		}
+
+		UpdateInvisibilityToggle();
+		UpdateSpectateToggle();
+	}
+
+	/// <summary>
+	/// keys are read directly from the devices so that they keep working while spectating
+	/// (when all of the game's own inputs are disabled).
+	/// </summary>
+	private static bool PressedThisFrame(Key key)
+	{
+		if (Keyboard.current == null || !Keyboard.current[key].wasPressedThisFrame)
+		{
+			return false;
+		}
+
+		// don't steal keys from menus, the map, the ship log or the text chat
+		if (OWTime.IsPaused() || OWInput.IsInputMode(InputMode.None))
+		{
+			return false;
+		}
+
+		return !OWInput.IsInputMode(InputMode.Menu | InputMode.Map | InputMode.KeyboardInput);
+	}
+
+	private static void UpdateInvisibilityToggle()
+	{
+		if (!PressedThisFrame(InvisibilityKey))
+		{
+			return;
+		}
+
+		// the key works in singleplayer too, but only to tell the player why nothing happened
+		if (!IsInMultiplayer)
+		{
+			PlayerStatusHUD.Notify("Invisibility is multiplayer only - host or join first");
+			return;
+		}
+
+		QSBInvisibility.Toggle();
+	}
+
+	private static void UpdateSpectateToggle()
+	{
+		if (!PressedThisFrame(SpectateKey))
+		{
+			return;
+		}
+
+		if (!IsInMultiplayer)
+		{
+			PlayerStatusHUD.Notify("Spectating is multiplayer only - host or join first");
+			return;
+		}
+
+		var spectateManager = SpectateManager.Instance;
+		if (spectateManager == null)
+		{
+			return;
+		}
+
+		if (spectateManager.IsSpectating)
+		{
+			spectateManager.StopSpectating();
+		}
+		else
+		{
+			spectateManager.StartSpectating();
 		}
 	}
 

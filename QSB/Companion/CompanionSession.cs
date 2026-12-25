@@ -1,0 +1,143 @@
+using Mirror;
+using QSB.HelmetRadio;
+using QSB.Inputs;
+using QSB.Player;
+using QSB.Player.TransformSync;
+using QSB.SaveSync;
+using QSB.Spectate;
+using QSB.TravelJournal;
+using QSB.TriggerSync.WorldObjects;
+using QSB.WorldSync;
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using UnityEngine;
+
+namespace QSB.Companion;
+
+internal struct RoleRequest : NetworkMessage
+{
+	public bool Enabled;
+}
+
+internal struct RoleSnapshot : NetworkMessage
+{
+	public uint Player;
+	public bool Enabled;
+	public string Journey;
+}
+
+internal static class CompanionSession
+{
+	private const string ActiveKey = "QSB.Companion.Active";
+	private static readonly Dictionary<uint, bool> Roles = new();
+	private static bool? _sent;
+	private static bool _warned;
+
+	public static uint LocalId => PlayerTransformSync.LocalInstance != null ? PlayerTransformSync.LocalInstance.netId : 0;
+	public static bool Enabled => CompanionCode.Unlocked && PlayerPrefs.GetInt(ActiveKey) == 1;
+	public static string JourneyId { get; private set; }
+	public static bool Chinese => TextTranslation.Get()?.GetLanguage() == TextTranslation.Language.CHINESE_SIMPLE;
+	public static bool FinaleActive => QSBInflationTrigger.Current?.FinaleStarted == true;
+	public static bool CanContact(uint a, uint b) => QSBInflationTrigger.Current?.CanContact(a, b) ?? true;
+	public static bool CanType => QSBCore.IsInMultiplayer && QSBWorldSync.AllObjectsReady && Application.isFocused
+		&& !OWTime.IsPaused() && OWInput.GetInputMode() == InputMode.Character && !OWInput.IsChangePending()
+		&& !PlayerState.IsDead();
+	public static bool Modal => TravelJournalManager.IsOpen || HelmetRadioManager.MenuOpen
+		|| QSBInflationTrigger.Current?.CapturesInput == true;
+	public static bool BlockShortcuts => Modal || FinaleActive;
+	public static bool IsCompanion(uint id) => id != 0 && (id == LocalId ? Enabled : Roles.TryGetValue(id, out var value) && value);
+
+	private static string JourneyKey => "QSB.Journey." + (QSBCore.ProfileManager is QSBStandaloneProfileManager standalone
+		? standalone.currentProfile?.profileName : (QSBCore.ProfileManager as QSBMSStoreProfileManager)?.userDisplayName);
+
+	public static void NewJourney()
+	{
+		var id = Guid.NewGuid().ToString("N");
+		PlayerPrefs.SetString(JourneyKey, id);
+		PlayerPrefs.Save();
+		JourneyId = id;
+		_sent = null;
+	}
+
+	public static void Register()
+	{
+		QSBPlayerManager.OnRemovePlayer += Remove;
+		if (NetworkServer.active)
+		{
+			JourneyId = PlayerPrefs.GetString(JourneyKey);
+			if (string.IsNullOrEmpty(JourneyId)) NewJourney();
+			NetworkServer.RegisterHandler<RoleRequest>(Receive);
+		}
+		NetworkClient.RegisterHandler<RoleSnapshot>(snapshot =>
+		{
+			if (NetworkServer.active) return; // Local loopback may contain an earlier role.
+			JourneyId = snapshot.Journey;
+			Roles[snapshot.Player] = snapshot.Enabled;
+		});
+		HelmetRadioManager.Register();
+		RadioEnvironment.Register();
+		RadioBeacon.Register();
+		TravelJournalManager.Register();
+		QSBInflationTrigger.Register();
+	}
+
+	private static void Remove(PlayerInfo player) => Roles.Remove(player.PlayerId);
+
+	private static void Receive(NetworkConnectionToClient conn, RoleRequest msg)
+	{
+		if (conn.identity == null) return;
+		var id = conn.identity.netId;
+		foreach (var pair in Roles)
+			conn.Send(new RoleSnapshot { Player = pair.Key, Enabled = pair.Value, Journey = JourneyId });
+		Roles[id] = msg.Enabled;
+		NetworkServer.SendToAll(new RoleSnapshot { Player = id, Enabled = msg.Enabled, Journey = JourneyId });
+	}
+
+	public static void SetEnabled(bool enabled)
+	{
+		PlayerPrefs.SetInt(ActiveKey, enabled ? 1 : 0);
+		PlayerPrefs.Save();
+		if (!enabled)
+		{
+			SpectateManager.Instance?.StopSpectating();
+			if (QSBInvisibility.IsInvisible) QSBInvisibility.SetInvisible(false);
+		}
+		_sent = null;
+	}
+
+	public static void Tick()
+	{
+		if (!NetworkClient.active || LocalId == 0) return;
+		if (_sent != Enabled)
+		{
+			_sent = Enabled;
+			NetworkClient.Send(new RoleRequest { Enabled = Enabled });
+		}
+		if (!QSBWorldSync.AllObjectsReady || !Enabled || FinaleActive)
+		{
+			_warned = false;
+			return;
+		}
+		var all = QSBPlayerManager.PlayerList.All(p => IsCompanion(p.PlayerId));
+		if (all && !_warned)
+			PlayerStatusHUD.Notify(Chinese ? "全员陪玩，至少一人关闭陪玩模式才能推进线索" : "All companions. Disable one companion mode for discoveries.");
+		_warned = all;
+	}
+
+	public static void ResetSession()
+	{
+		QSBPlayerManager.OnRemovePlayer -= Remove;
+		HelmetRadioManager.ResetSession();
+		RadioEnvironment.ResetSession();
+		RadioBeacon.ResetSession();
+		TravelJournalManager.ResetSession();
+		SpectateManager.ResetSession();
+		PlayerStatusHUD.ResetSession();
+		VoiceCodec.Reset();
+		Roles.Clear();
+		JourneyId = null;
+		_sent = null;
+		_warned = false;
+	}
+}

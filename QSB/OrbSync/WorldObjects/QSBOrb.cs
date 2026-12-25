@@ -1,7 +1,8 @@
-﻿using OWML.Utils;
+using OWML.Utils;
 using QSB.Messaging;
 using QSB.OrbSync.Messages;
 using QSB.OrbSync.TransformSync;
+using QSB.Player;
 using QSB.Utility;
 using QSB.Utility.LinkedWorldObject;
 using System;
@@ -16,33 +17,85 @@ public class QSBOrb : LinkedWorldObject<NomaiInterfaceOrb, NomaiOrbTransformSync
 	protected override GameObject NetworkObjectPrefab => QSBNetworkManager.singleton.OrbPrefab;
 	protected override bool SpawnWithServerOwnership => false;
 
+	/// <summary>
+	/// true while THIS client is the one dragging the orb. <br/>
+	/// needed to tell "i am dragging and lost ownership" apart from "someone else is dragging and
+	/// i am just mirroring their state" - the latter must never cancel or steal the drag.
+	/// </summary>
+	public bool IsLocallyDragging { get; private set; }
+
+	public uint DragOwnerId { get; private set; }
+	public int DragSession { get; private set; }
+
+	private static int _nextDragSession;
+
 	public override void SendInitialState(uint to)
 	{
-		this.SendMessage(new OrbDragMessage(AttachedObject._isBeingDragged) { To = to });
+		this.SendMessage(new OrbDragMessage(AttachedObject._isBeingDragged, DragOwnerId, DragSession) { To = to });
 		var slotIndex = Array.IndexOf(AttachedObject._slots, AttachedObject._occupiedSlot);
 		this.SendMessage(new OrbSlotMessage(slotIndex, false) { To = to });
 	}
 
-	public void SetDragging(bool value)
+	public void BeginLocalDrag()
 	{
-		if (value == AttachedObject._isBeingDragged)
-		{
-			return;
-		}
+		IsLocallyDragging = true;
+		DragOwnerId = QSBPlayerManager.LocalPlayerId;
+		DragSession = ++_nextDragSession;
+	}
 
+	// Called by the initiator on release or authority loss, and by the host
+	// when the initiator disconnects. Capture the session before clearing it.
+	internal void EndDrag()
+	{
+		var cancel = new OrbDragMessage(false, DragOwnerId, DragSession);
+		SetDragging(false, DragOwnerId, DragSession);
+		this.SendMessage(cancel);
+	}
+
+	private void ClearDragOwnership()
+	{
+		DragOwnerId = 0;
+		DragSession = 0;
+	}
+
+	public void SetDragging(bool value, uint ownerId, int session)
+	{
 		if (value)
 		{
+			if (AttachedObject._isBeingDragged && DragOwnerId == ownerId && DragSession == session)
+			{
+				return;
+			}
+
+			var wasDragging = AttachedObject._isBeingDragged;
+			DragOwnerId = ownerId;
+			DragSession = session;
 			AttachedObject._isBeingDragged = true;
 			AttachedObject._interactibleCollider.enabled = false;
-			if (AttachedObject._orbAudio != null)
+			if (!wasDragging && AttachedObject._orbAudio != null)
 			{
 				AttachedObject._orbAudio.PlayStartDragClip();
+			}
+
+			// A remote drag taking over means our local drag flag is no longer valid.
+			if (IsLocallyDragging && ownerId != QSBPlayerManager.LocalPlayerId)
+			{
+				IsLocallyDragging = false;
 			}
 		}
 		else
 		{
+			// Ignore a stale cancel from a previous owner/session. Otherwise an owner
+			// losing authority can cancel the drag the next owner has already started.
+			if (ownerId != DragOwnerId || session != DragSession)
+			{
+				return;
+			}
+
 			AttachedObject._isBeingDragged = false;
 			AttachedObject._interactibleCollider.enabled = true;
+			IsLocallyDragging = false;
+			ClearDragOwnership();
 		}
 	}
 

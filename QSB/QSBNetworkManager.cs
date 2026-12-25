@@ -1,4 +1,4 @@
-﻿using Mirror;
+using Mirror;
 using OWML.Common;
 using OWML.Utils;
 using QSB.Anglerfish.TransformSync;
@@ -8,12 +8,12 @@ using QSB.EchoesOfTheEye.AirlockSync.VariableSync;
 using QSB.EchoesOfTheEye.EclipseDoors.VariableSync;
 using QSB.EchoesOfTheEye.EclipseElevators.VariableSync;
 using QSB.EchoesOfTheEye.RaftSync.TransformSync;
+using QSB.Inputs;
 using QSB.JellyfishSync.TransformSync;
 using QSB.Menus;
 using QSB.Messaging;
 using QSB.ModelShip;
 using QSB.ModelShip.TransformSync;
-using QSB.OrbSync.Messages;
 using QSB.OrbSync.TransformSync;
 using QSB.OrbSync.WorldObjects;
 using QSB.OwnershipSync;
@@ -25,6 +25,7 @@ using QSB.SaveSync;
 using QSB.ShipSync;
 using QSB.ShipSync.TransformSync;
 using QSB.Syncs.Occasional;
+using QSB.Spectate;
 using QSB.TimeSync;
 using QSB.Tools.ProbeLauncherTool.VariableSync;
 using QSB.Tools.ProbeTool.TransformSync;
@@ -314,6 +315,7 @@ public class QSBNetworkManager : NetworkManager, IAddComponentOnStart
 		OnClientConnected?.SafeInvoke();
 
 		QSBMessageManager.Init();
+		Companion.CompanionSession.Register();
 
 		gameObject.AddComponent<RespawnOnDeath>();
 		gameObject.AddComponent<ServerStateManager>();
@@ -342,6 +344,9 @@ public class QSBNetworkManager : NetworkManager, IAddComponentOnStart
 
 	public override void OnStopClient() // Called on the client when closing connection
 	{
+		CompanionCode.Reset();
+		Companion.CompanionSession.ResetSession();
+		SpectateManager.Instance?.StopSpectating();
 		DebugLog.DebugWrite("OnStopClient", MessageType.Info);
 		DebugLog.ToConsole("Disconnecting from server...", MessageType.Info);
 		Destroy(GetComponent<RespawnOnDeath>());
@@ -404,21 +409,18 @@ public class QSBNetworkManager : NetworkManager, IAddComponentOnStart
 				}
 			}
 
-			// stop dragging for the orbs this player was dragging
-			// i THINK this is here because orb ownership is in network behavior, which may not work properly in OnPlayerLeave
-			foreach (var qsbOrb in QSBWorldSync.GetWorldObjects<QSBOrb>())
+			// The authority queue may already have moved on to another player.
+			// Only the departing player's drag sessions should be cancelled.
+			if (conn.identity != null)
 			{
-				if (qsbOrb.NetworkBehaviour == null)
+				foreach (var orb in QSBWorldSync.GetWorldObjects<QSBOrb>())
 				{
-					DebugLog.ToConsole($"{qsbOrb} TransformSync == null??????????", MessageType.Warning);
-					continue;
-				}
+					if (orb.DragOwnerId != conn.identity.netId || orb.AttachedObject == null)
+					{
+						continue;
+					}
 
-				var identity = qsbOrb.NetworkBehaviour.netIdentity;
-				if (identity.connectionToClient == conn)
-				{
-					qsbOrb.SetDragging(false);
-					qsbOrb.SendMessage(new OrbDragMessage(false));
+					orb.EndDrag();
 				}
 			}
 

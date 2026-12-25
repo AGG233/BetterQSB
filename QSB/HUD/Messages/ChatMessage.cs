@@ -17,6 +17,7 @@ public class ChatMessage : QSBMessage<(string message, Color color)>
 
 	public override void OnReceiveRemote()
 	{
+		if (Companion.CompanionSession.FinaleActive) return;
 		MultiplayerHUDManager.Instance.WriteMessage(Data.message, Data.color);
 
 		var fromPlayer = QSBPlayerManager.GetPlayer(From);

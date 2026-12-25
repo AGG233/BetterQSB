@@ -35,18 +35,61 @@ public class ConsoleLogger : Logger
 
 public static class Program
 {
+	// The portable Concentus build references .NET facade DLLs absent from Unity.
+	// All the framework types it uses live in the game's mscorlib.
+	private static void PrepareConcentus(string input, string output)
+	{
+		using var core = ModuleDefinition.ReadModule(Path.Combine(AppContext.BaseDirectory, "mscorlib.dll"));
+		using var codec = ModuleDefinition.ReadModule(input);
+		var reference = AssemblyNameReference.Parse(core.Assembly.Name.FullName);
+		foreach (var type in codec.GetTypeReferences())
+		{
+			if (core.GetType(type.FullName) == null)
+			{
+				throw new InvalidOperationException($"Concentus requires {type.FullName} outside the game's mscorlib.");
+			}
+
+			if (!type.IsNested)
+			{
+				type.Scope = reference;
+			}
+		}
+
+		codec.AssemblyReferences.Clear();
+		codec.AssemblyReferences.Add(reference);
+		codec.Write(output);
+	}
+
 	public static void Main(string[] args)
 	{
+		if (args.Length == 3 && args[0] == "--prepare-concentus")
+		{
+			PrepareConcentus(args[1], args[2]);
+			return;
+		}
+
 		var qsbDll = args[0];
 
 		var resolver = new DefaultAssemblyResolver();
 		resolver.AddSearchDirectory(Path.GetDirectoryName(qsbDll));
-		var assembly = AssemblyDefinition.ReadAssembly(qsbDll, new ReaderParameters
+		AssemblyDefinition assembly = null;
+		try
 		{
-			ReadWrite = true,
-			AssemblyResolver = resolver,
-			SymbolReaderProvider = new DefaultSymbolReaderProvider(false)
-		});
+			assembly = AssemblyDefinition.ReadAssembly(qsbDll, new ReaderParameters
+			{
+				ReadWrite = true,
+				AssemblyResolver = resolver,
+				SymbolReaderProvider = new DefaultSymbolReaderProvider(false)
+			});
+		}
+		catch (SymbolsNotMatchingException)
+		{
+			assembly = AssemblyDefinition.ReadAssembly(qsbDll, new ReaderParameters
+			{
+				ReadWrite = true,
+				AssemblyResolver = resolver
+			});
+		}
 
 		var log = new ConsoleLogger();
 		var weaver = new Weaver(log);

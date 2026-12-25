@@ -38,20 +38,10 @@ public class ExitDreamWorldMessage : QSBMessage
 
 	public override void OnReceiveRemote()
 	{
-		var player = QSBPlayerManager.GetPlayer(From);
-		player.InDreamWorld = false;
-		player.AssignedSimulationLantern = null;
-
-		if (QSBCore.IsHost)
+		QSBPlayerManager.GetPlayer(From)?.ExitRemoteDream();
+		if (QSBWorldSync.AllObjectsReady)
 		{
-			foreach (var ghost in QSBWorldSync.GetWorldObjects<QSBGhostBrain>())
-			{
-				ghost.OnExitDreamWorld(player);
-				ghost.GetEffects().OnSectorOccupantsUpdated();
-			}
+			Locator.GetAlarmSequenceController()?.OnExitDreamWorld();
 		}
-
-		Locator.GetAlarmSequenceController().OnExitDreamWorld();
-		DreamWorldFakePlayer.Destroy(player);
 	}
 }

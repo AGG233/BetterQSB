@@ -29,6 +29,7 @@ public class PlayerPatches : QSBPatch
 	[HarmonyPatch(typeof(PlayerData), nameof(PlayerData.LearnLaunchCodes))]
 	public static bool LearnLaunchCodes()
 	{
+		if (Companion.KnowledgeProgressPolicy.SuppressLocal) return false;
 		var flag = false;
 		if (!PlayerData._currentGameSave.PersistentConditionExists("LAUNCH_CODES_GIVEN"))
 		{
@@ -45,7 +46,7 @@ public class PlayerPatches : QSBPatch
 			DialogueConditionManager.SharedInstance.SetConditionState("SCIENTIST_3", true);
 			PlayerData._currentGameSave.SetPersistentCondition("LAUNCH_CODES_GIVEN", true);
 			GlobalMessenger.FireEvent("LearnLaunchCodes");
-			new LaunchCodesMessage().Send();
+			if (!Remote) new LaunchCodesMessage().Send();
 		}
 
 		return false;

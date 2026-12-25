@@ -15,9 +15,12 @@ public class VisibilityRendererVisibilityTrackerPatches : QSBPatch
     [HarmonyPatch(typeof(RendererVisibilityTracker), nameof(RendererVisibilityTracker.IsVisibleUsingCameraFrustum))]
     public static bool RendererVisibilityTracker_IsVisibleUsingCameraFrustum(RendererVisibilityTracker __instance, out bool __result)
     {
-        __result = QSBPlayerManager.GetPlayersWithCameras()
-                       .Any(x => GeometryUtility.TestPlanesAABB(x.Camera.GetFrustumPlanes(), __instance._renderer.bounds))
-                   && (!__instance._checkFrustumOcclusion || QSBPlayerManager.GetPlayersWithCameras()
+        // only quantum objects ignore invisible players - every other mechanism still sees them
+        var players = QSBPlayerManager.GetPlayersWithCameras(
+            excludeInvisible: QuantumManager.IsQuantumVisibilityTracker(__instance));
+
+        __result = players.Any(x => GeometryUtility.TestPlanesAABB(x.Camera.GetFrustumPlanes(), __instance._renderer.bounds))
+                   && (!__instance._checkFrustumOcclusion || players
                        .Any(x => !__instance.IsOccludedFromPosition(x.Camera.transform.position)));
         return false;
     }

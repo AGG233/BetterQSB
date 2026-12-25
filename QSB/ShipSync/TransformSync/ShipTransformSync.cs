@@ -10,6 +10,10 @@ public class ShipTransformSync : SectoredRigidbodySync
 
 	public ShipThrusterVariableSyncer ThrusterVariableSyncer { get; private set; }
 
+	private float _respawnFixedTime = float.NegativeInfinity;
+
+	public void OnPlayerRespawnedInShip() => _respawnFixedTime = Time.fixedTime;
+
 	private float _lastSetPositionTime;
 	private const float ForcePositionAfterTime = 1;
 
@@ -101,6 +105,13 @@ public class ShipTransformSync : SectoredRigidbodySync
 
 		SetVelocity(AttachedRigidbody, targetVelocity);
 		AttachedRigidbody.SetAngularVelocity(targetAngularVelocity);
+
+		// Network updates can replace both velocities before the first physics step.
+		if (_respawnFixedTime == Time.fixedTime && PlayerState.IsInsideShip())
+		{
+			var player = Locator.GetPlayerBody();
+			player.SetVelocity(AttachedRigidbody.GetPointVelocity(player.GetPosition()));
+		}
 	}
 
 	#region copied from OWRigidbody

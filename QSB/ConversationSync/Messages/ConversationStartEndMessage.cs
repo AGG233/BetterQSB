@@ -1,4 +1,5 @@
 ﻿using OWML.Utils;
+using QSB.Companion;
 using QSB.ConversationSync.WorldObjects;
 using QSB.Messaging;
 using QSB.Player;
@@ -11,6 +12,20 @@ public class ConversationStartEndMessage : QSBWorldObjectMessage<QSBCharacterDia
 	public ConversationStartEndMessage(uint playerId, bool start) : base((playerId, start)) { }
 
 	public override void OnReceiveRemote()
+	{
+		var previous = KnowledgeProgressPolicy.MirroringCompanionConversation;
+		try
+		{
+			KnowledgeProgressPolicy.MirroringCompanionConversation = CompanionSession.IsCompanion(From);
+			ApplyConversation();
+		}
+		finally
+		{
+			KnowledgeProgressPolicy.MirroringCompanionConversation = previous;
+		}
+	}
+
+	private void ApplyConversation()
 	{
 		if (Data.start)
 		{

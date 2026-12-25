@@ -6,7 +6,8 @@ namespace QSB.Player;
 
 public partial class PlayerInfo
 {
-	public bool Visible => IsLocalPlayer || _ditheringAnimator == null || _ditheringAnimator.FullyVisible;
+	public bool Visible => IsLocalPlayer || (_sceneVisible && !IsDead && !IsInvisible
+		&& (_ditheringAnimator == null || _ditheringAnimator.FullyVisible));
 	public AnimationSync AnimationSync { get; }
 	public JetpackAccelerationSync JetpackAcceleration { get; set; }
 	internal QSBDitheringAnimator _ditheringAnimator;

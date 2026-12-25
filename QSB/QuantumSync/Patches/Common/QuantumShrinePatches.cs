@@ -1,6 +1,8 @@
 ﻿using HarmonyLib;
+using QSB.Messaging;
 using QSB.Patches;
 using QSB.Player;
+using QSB.QuantumSync.Messages;
 using QSB.QuantumSync.WorldObjects;
 using QSB.WorldSync;
 using System.Linq;
@@ -25,7 +27,9 @@ public class QuantumShrinePatches : QSBPatch
 			}
 		}
 
-		var playersInMoon = QSBPlayerManager.PlayerList.Where(x => x.IsInMoon).ToList();
+		var playersInMoon = QSBPlayerManager.PlayerList
+			.Where(x => x.IsInMoon && PlayerInterference.CanInfluenceWorld(x))
+			.ToList();
 
 		if (playersInMoon.Any(player => !player.IsInShrine))
 		{
@@ -45,7 +49,8 @@ public class QuantumShrinePatches : QSBPatch
 			return false;
 		}
 
-		if (QSBPlayerManager.LocalPlayer != null
+		if (PlayerInterference.LocalPlayerCanInfluenceWorld()
+			&& QSBPlayerManager.LocalPlayer != null
 			&& QSBPlayerManager.LocalPlayer.IsInShrine
 			&& PlayerState.IsFlashlightOn())
 		{
@@ -53,10 +58,12 @@ public class QuantumShrinePatches : QSBPatch
 			return false;
 		}
 
-		// BUG : make this *really* check for all players - check other probes and other jetpacks!
+		var (_, probes) = QSBPlayerManager.GetPlayerProbes();
+		var shape = __instance._triggerVolume.GetShape();
 		__result = __instance._gate.GetOpenFraction() == 0f
-				   && !__instance._isProbeInside
-				   && Locator.GetThrusterLightTracker().GetLightRange() <= 0f;
+			&& !(PlayerInterference.LocalPlayerCanInfluenceWorld() && __instance._isProbeInside)
+			&& !probes.Any(probe => probe.IsLaunched() && shape != null && shape.PointInside(probe.transform.position))
+			&& !playersInMoon.Any(player => player.ThrusterLightTracker != null && player.ThrusterLightTracker.GetLightRange() > 0f);
 		return false;
 	}
 
@@ -67,5 +74,41 @@ public class QuantumShrinePatches : QSBPatch
 		var shrineWorldObject = __instance.GetWorldObject<QSBSocketedQuantumObject>();
 		var isInControl = shrineWorldObject.ControllingPlayer == QSBPlayerManager.LocalPlayerId;
 		return isInControl;
+	}
+
+	/// <summary>
+	/// the shrine rotates by 120 degrees after its base ChangeQuantumState has already moved it to
+	/// the new socket. send the socket change here so the other clients receive the final rotation
+	/// instead of having to recompute it from an interpolated remote body position, which could pick
+	/// a different 120 degree step and leave the local player outside the shrine afterwards.
+	/// </summary>
+	[HarmonyPostfix]
+	[HarmonyPatch(nameof(QuantumShrine.ChangeQuantumState))]
+	public static void ChangeQuantumStatePostfix(QuantumShrine __instance, bool __result)
+	{
+		if (!__result || !QSBWorldSync.AllObjectsReady)
+		{
+			return;
+		}
+
+		var shrineWorldObject = __instance.GetWorldObject<QSBSocketedQuantumObject>();
+		if (shrineWorldObject == null || shrineWorldObject.ControllingPlayer != QSBPlayerManager.LocalPlayerId)
+		{
+			return;
+		}
+
+		var socket = __instance.GetCurrentSocket();
+		if (socket == null)
+		{
+			return;
+		}
+
+		var socketWorldObject = socket.GetWorldObject<QSBQuantumSocket>();
+		if (socketWorldObject == null)
+		{
+			return;
+		}
+
+		shrineWorldObject.SendMessage(new SocketStateChangeMessage(socketWorldObject.ObjectId, __instance.transform.localRotation));
 	}
 }

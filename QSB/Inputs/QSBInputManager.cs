@@ -10,7 +10,19 @@ public class QSBInputManager : MonoBehaviour, IAddComponentOnStart
 	public void Start()
 		=> Instance = this;
 
-	public bool InputsEnabled { get; private set; } = true;
+	private bool _timeSyncInputsEnabled = true;
+	private bool _spectateInputsEnabled = true;
 
-	public void SetInputsEnabled(bool enabled) => InputsEnabled = enabled;
+	public bool InputsEnabled => _timeSyncInputsEnabled && _spectateInputsEnabled && !Companion.CompanionSession.Modal;
+
+	/// <summary>
+	/// used by the time sync while it fast-forwards or pauses the loop.
+	/// </summary>
+	public void SetInputsEnabled(bool enabled) => _timeSyncInputsEnabled = enabled;
+
+	/// <summary>
+	/// used by the spectator mode. kept separate from the time sync flag so that one ending
+	/// can never re-enable the player's controls while the other is still active.
+	/// </summary>
+	public void SetSpectateInputsEnabled(bool enabled) => _spectateInputsEnabled = enabled;
 }

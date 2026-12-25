@@ -1,4 +1,4 @@
-﻿using Cysharp.Threading.Tasks;
+using Cysharp.Threading.Tasks;
 using OWML.Common;
 using QSB.Messaging;
 using QSB.Player;
@@ -40,6 +40,7 @@ public class QuantumManager : WorldObjectManager
 
 	public void PlayerLeave(PlayerInfo player)
 	{
+		OnRemoveProbeSnapshot(player);
 		if (!QSBCore.IsHost)
 		{
 			return;
@@ -49,7 +50,7 @@ public class QuantumManager : WorldObjectManager
 		{
 			if (obj.ControllingPlayer == player.PlayerId)
 			{
-				obj.SendMessage(new QuantumOwnershipMessage(obj.IsEnabled ? QSBPlayerManager.LocalPlayerId : 0u));
+				obj.SendMessage(new QuantumOwnershipMessage(obj.IsEnabled ? QSBPlayerManager.LocalPlayerId : 0u, forceTakeover: true));
 			}
 		}
 	}
@@ -67,6 +68,38 @@ public class QuantumManager : WorldObjectManager
 		}
 	}
 
+	/// <summary>
+	/// true when this tracker decides the visibility of a quantum object.
+	/// <para/>
+	/// invisible players are only removed from quantum observation - every other mechanism
+	/// (mask zone, skeleton tower, sarcophagus, eye mirror, prisoner dialogue...) must keep
+	/// reacting to them, because the player is still standing there.
+	/// <para/>
+	/// the nearest <see cref="VisibilityObject"/> decides: trackers always live under the object
+	/// they belong to, so a quantum object's own trackers are filtered while the trackers of a
+	/// visibility object nested inside it are not.
+	/// </summary>
+	public static bool IsQuantumVisibilityTracker(VisibilityTracker tracker)
+	{
+		if (tracker == null)
+		{
+			return false;
+		}
+
+		var visibilityObject = tracker.GetComponentInParent<VisibilityObject>();
+
+		// the skeleton tower is a quantum object, but its observation is a player-detection
+		// mechanism (the skeletons point at you, the trackers activate when you look at it).
+		// an invisible player has to keep driving it, otherwise the sequence jams waiting
+		// for a look that is never registered.
+		if (visibilityObject is QuantumSkeletonTower)
+		{
+			return false;
+		}
+
+		return visibilityObject is QuantumObject;
+	}
+
 	public static (bool FoundPlayers, List<PlayerInfo> PlayersWhoCanSee) IsVisibleUsingCameraFrustum(ShapeVisibilityTracker tracker, bool ignoreLocalCamera)
 	{
 		if (!QSBWorldSync.AllObjectsReady)
@@ -74,10 +107,17 @@ public class QuantumManager : WorldObjectManager
 			return (false, new List<PlayerInfo>());
 		}
 
-		var playersWithCameras = QSBPlayerManager.GetPlayersWithCameras(!ignoreLocalCamera);
+		var excludeInvisible = IsQuantumVisibilityTracker(tracker);
+		var playersWithCameras = QSBPlayerManager.GetPlayersWithCameras(!ignoreLocalCamera, excludeInvisible);
 		if (playersWithCameras.Count == 0)
 		{
-			DebugLog.ToConsole($"Warning - Could not find any players with cameras!", MessageType.Warning);
+			// an invisible player is not a player with a camera as far as quantum objects are
+			// concerned, so "nobody is looking" is the expected answer, not an error.
+			if (!excludeInvisible)
+			{
+				DebugLog.ToConsole($"Warning - Could not find any players with cameras!", MessageType.Warning);
+			}
+
 			return (false, new List<PlayerInfo>());
 		}
 
@@ -110,7 +150,7 @@ public class QuantumManager : WorldObjectManager
 	public static bool IsVisible(ShapeVisibilityTracker tracker, bool ignoreLocalCamera) =>
 		tracker.gameObject.activeInHierarchy
 		&& IsVisibleUsingCameraFrustum(tracker, ignoreLocalCamera).FoundPlayers
-		&& QSBPlayerManager.GetPlayersWithCameras(!ignoreLocalCamera)
+		&& QSBPlayerManager.GetPlayersWithCameras(!ignoreLocalCamera, IsQuantumVisibilityTracker(tracker))
 			.Any(x => VisibilityOccluder.CanYouSee(tracker, x.Camera.mainCamera.transform.position));
 
 	public static IEnumerable<PlayerInfo> GetEntangledPlayers(QuantumObject obj)
@@ -126,6 +166,11 @@ public class QuantumManager : WorldObjectManager
 
 	public static void OnTakeProbeSnapshot(PlayerInfo player, ProbeCamera.ID cameraId)
 	{
+		if (player == null || player.IsDeadOrAwaitingRespawn)
+		{
+			return;
+		}
+
 		foreach (var quantumObject in QSBWorldSync.GetWorldObjects<IQSBQuantumObject>())
 		{
 			if (quantumObject.ControllingPlayer == QSBPlayerManager.LocalPlayerId || quantumObject.HostControls)
@@ -135,11 +180,12 @@ public class QuantumManager : WorldObjectManager
 		}
 	}
 
+	// Clear even on former owners. Reacquiring ownership must not revive an old photo.
 	public static void OnRemoveProbeSnapshot(PlayerInfo player)
 	{
 		foreach (var quantumObject in QSBWorldSync.GetWorldObjects<IQSBQuantumObject>())
 		{
-			if (quantumObject.ControllingPlayer == QSBPlayerManager.LocalPlayerId || quantumObject.HostControls)
+			if (quantumObject.GetVisibleToProbePlayers().Contains(player) && quantumObject.GetVisibilityObject() != null)
 			{
 				quantumObject.OnRemoveProbeSnapshot(player);
 			}

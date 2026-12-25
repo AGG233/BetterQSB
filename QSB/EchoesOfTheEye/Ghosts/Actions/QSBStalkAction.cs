@@ -15,7 +15,7 @@ public class QSBStalkAction : QSBGhostAction
 
 	public override float CalculateUtility()
 	{
-		if (_data.interestedPlayer == null)
+		if (_data.interestedPlayer?.player.ActiveDreamLantern == null)
 		{
 			return -100f;
 		}
@@ -35,7 +35,13 @@ public class QSBStalkAction : QSBGhostAction
 
 	protected override void OnEnterAction()
 	{
-		var flag = _data.interestedPlayer.player.AssignedSimulationLantern.AttachedObject.GetLanternController().IsConcealed();
+		var lantern = _data.interestedPlayer?.player.ActiveDreamLantern;
+		if (lantern == null)
+		{
+			return;
+		}
+
+		var flag = lantern.IsConcealed();
 		_wasPlayerLanternConcealed = flag;
 		_isFocusingLight = _shouldFocusLightOnPlayer = flag || !_data.interestedPlayer.sensor.isPlayerHoldingLantern;
 		_changeFocusTime = 0f;
@@ -48,6 +54,11 @@ public class QSBStalkAction : QSBGhostAction
 
 	public override bool Update_Action()
 	{
+		if (_data.interestedPlayer?.player.ActiveDreamLantern == null)
+		{
+			return false;
+		}
+
 		if (!_data.fastStalkUnlocked && _data.illuminatedByPlayerMeter > 4f)
 		{
 			DebugLog.DebugWrite($"{_brain.AttachedObject._name} Fast stalk unlocked.");
@@ -60,6 +71,12 @@ public class QSBStalkAction : QSBGhostAction
 
 	public override void FixedUpdate_Action()
 	{
+		var lantern = _data.interestedPlayer?.player.ActiveDreamLantern;
+		if (lantern == null)
+		{
+			return;
+		}
+
 		var stalkSpeed = GhostConstants.GetMoveSpeed(MoveType.SEARCH);
 		if (_data.fastStalkUnlocked)
 		{
@@ -73,7 +90,7 @@ public class QSBStalkAction : QSBGhostAction
 
 		_controller.FaceLocalPosition(_data.interestedPlayer.lastKnownPlayerLocation.localPosition, TurnSpeed.MEDIUM);
 
-		var isPlayerLanternConcealed = _data.interestedPlayer.player.AssignedSimulationLantern.AttachedObject.GetLanternController().IsConcealed();
+		var isPlayerLanternConcealed = lantern.IsConcealed();
 		var sawPlayerLanternConceal = !_wasPlayerLanternConcealed
 			&& isPlayerLanternConcealed
 			&& _data.interestedPlayer.wasPlayerLocationKnown;

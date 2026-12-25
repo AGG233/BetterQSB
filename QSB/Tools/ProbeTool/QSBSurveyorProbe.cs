@@ -238,6 +238,11 @@ public class QSBSurveyorProbe : MonoBehaviour, ILightSource
 
 	public bool CheckIlluminationAtPoint(Vector3 point, float buffer = 0f, float maxDistance = float.PositiveInfinity)
 	{
+		if (!PlayerInterference.CanInfluenceWorld(_owner))
+		{
+			return false;
+		}
+
 		for (var i = 0; i < _illuminationCheckLights.Length; i++)
 		{
 			if (_illuminationCheckLights[i].CheckIlluminationAtPoint(point, buffer, maxDistance))

@@ -16,8 +16,21 @@ Spoilers within!
 
 ## Installation
 
-- [Install the Outer Wilds Mod Manager](https://outerwildsmods.com/mod-manager/)
-- Install Quantum Space Buddies from the mod list displayed in the application
+1. Install Quantum Space Buddies **1.5.1** and its dependencies with the [Outer Wilds Mod Manager](https://outerwildsmods.com/mod-manager/).
+2. Close the game. Back up `QSB.dll` and `default-config.json` from `OWML/Mods/Raicuparta.QuantumSpaceBuddies/`.
+3. Extract the overlay ZIP into **`OWML/Mods/`**. Merge the existing `Raicuparta.QuantumSpaceBuddies` folder and overwrite the two backed-up files and add `Concentus.dll` and `Concentus-LICENSE.txt` for voice chat. Keep `config.json` and the original assets and libraries.
+4. Use the same overlay on the host and every client. Restore the backups and remove the two added files to return to stock QSB.
+
+<details>
+<summary>Companion controls and ending changes (spoilers)</summary>
+
+While walking in multiplayer, hold `C+Y+N` or `C+Y+M` together for half a second. Use `F7` to toggle companion mode after unlocking it. At least one player must leave this mode off for discoveries to progress. Press `V` for invisibility, `B` to spectate, `H` for hold or toggle, the arrows for targets, `T` for the camera, and `N` for the shared companion journal. During the credits, choose which of your entries to publish.
+
+The microphone starts muted. Press `F8` to enable or mute it and `F9` for radio settings. Your choice is saved locally. Voice and journal data pass through the host. Play with people you trust.
+
+After the final jam, approach a traveler and press `E`. Play the prompts in order or use autoplay. Players reconnect as they finish. Once everyone is back, talk to the travelers and touch the sphere together.
+
+</details>
 
 ## Hosting / Connecting
 

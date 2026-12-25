@@ -1,4 +1,5 @@
 ﻿using Cysharp.Threading.Tasks;
+using QSB.EchoesOfTheEye.DreamLantern.ArtifactPool;
 using QSB.EchoesOfTheEye.DreamLantern.WorldObjects;
 using QSB.WorldSync;
 using System.Threading;
@@ -12,7 +13,12 @@ public class DreamLanternManager : WorldObjectManager
 
 	public override async UniTask BuildWorldObjects(OWScene scene, CancellationToken ct)
 	{
+		// must happen before the Inits below: that is what turns the hidden copies into regular world objects
+		ArtifactPoolManager.SpawnCopies();
+
 		QSBWorldSync.Init<QSBDreamLanternController, DreamLanternController>();
 		QSBWorldSync.Init<QSBDreamLanternItem, DreamLanternItem>();
 	}
+
+	public override void UnbuildWorldObjects() => ArtifactPoolManager.UnspawnCopies();
 }

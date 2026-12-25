@@ -12,11 +12,15 @@ public class InputPatches : QSBPatch
 	[HarmonyPatch(typeof(AbstractCommands), nameof(AbstractCommands.Update))]
 	public static bool AbstractCommands_Update(AbstractCommands __instance)
 	{
-		if (QSBInputManager.Instance.InputsEnabled)
+		if (QSBInputManager.Instance.InputsEnabled
+			&& !(__instance.CommandType == InputConsts.InputCommandType.MAP && CompanionCode.SuppressMap))
 		{
 			return true;
 		}
 
+		// GetValue/GetAxisValue read these caches independently of the button flags.
+		__instance.AxisValue = default;
+		__instance.AxisValueAccumulated = default;
 		__instance.Consumed = false;
 		__instance.WasActiveLastFrame = __instance.IsActiveThisFrame;
 		__instance.IsActiveThisFrame = false;

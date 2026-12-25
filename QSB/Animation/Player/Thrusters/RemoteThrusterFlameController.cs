@@ -93,7 +93,7 @@ public class RemoteThrusterFlameController : MonoBehaviour
 		transform.localScale = Vector3.one * _currentScale;
 		_light.range = _baseLightRadius * _currentScale;
 		_thrusterRenderer.enabled = _currentScale > 0f && _attachedPlayer.Visible;
-		_light.enabled = _currentScale > 0f;
+		_light.enabled = _currentScale > 0f && PlayerInterference.CanInfluenceWorld(_attachedPlayer);
 	}
 
 	private void OnEnterExitFluidType(FluidVolume.Type type)

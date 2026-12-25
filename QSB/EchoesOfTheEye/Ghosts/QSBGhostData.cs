@@ -19,7 +19,8 @@ public class QSBGhostData
 	public float illuminatedByPlayerMeter;
 	public bool reducedFrights_allowChase;
 	public bool isIlluminated;
-	public bool IsIlluminatedByAnyPlayer => players.Values.Any(x => x.sensor.isIlluminatedByPlayer);
+	internal IEnumerable<GhostPlayer> ActivePlayers => players.Values.Where(x => x.player.ActiveDreamLantern != null);
+	public bool IsIlluminatedByAnyPlayer => ActivePlayers.Any(x => x.sensor.isIlluminatedByPlayer);
 	public Dictionary<PlayerInfo, GhostPlayer> players = new();
 	public GhostPlayer localPlayer => players[QSBPlayerManager.LocalPlayer];
 	public GhostPlayer interestedPlayer;
@@ -43,9 +44,24 @@ public class QSBGhostData
 
 	public void OnPlayerExitDreamWorld(PlayerInfo player)
 	{
-		players[player].isPlayerLocationKnown = false;
-		players[player].wasPlayerLocationKnown = false;
-		players[player].timeSincePlayerLocationKnown = float.PositiveInfinity;
+		if (interestedPlayer?.player == player)
+		{
+			interestedPlayer = null;
+		}
+
+		if (players.TryGetValue(player, out var entry))
+		{
+			// Sensors stop updating outside the dream, including contact and
+			// light flags. Do not carry those readings into the next entry.
+			entry.sensor = new();
+			entry.lastKnownSensor = new();
+			entry.firstUnknownSensor = new();
+			entry.timeLastSawPlayer = 0f;
+			entry.playerMinLanternRange = 0f;
+			entry.isPlayerLocationKnown = false;
+			entry.wasPlayerLocationKnown = false;
+			entry.timeSincePlayerLocationKnown = float.PositiveInfinity;
+		}
 	}
 
 	public void OnEnterAction(GhostAction.Name actionName)
@@ -74,7 +90,8 @@ public class QSBGhostData
 		{
 			var player = pair.Value;
 
-			if (!player.player.InDreamWorld)
+			var lantern = player.player.ActiveDreamLantern;
+			if (lantern == null || pair.Key.Body == null)
 			{
 				continue;
 			}
@@ -92,7 +109,7 @@ public class QSBGhostData
 			var worldPosition = pair.Key.Body.transform.position - pair.Key.Body.transform.up;
 			var worldVelocity = pair.Key.Velocity - controller.GetNodeMap().GetOWRigidbody().GetVelocity();
 			player.playerLocation.Update(worldPosition, worldVelocity, controller);
-			player.playerMinLanternRange = pair.Key.AssignedSimulationLantern.AttachedObject.GetLanternController().GetMinRange();
+			player.playerMinLanternRange = lantern.GetMinRange();
 			if (player.isPlayerLocationKnown)
 			{
 				player.lastKnownPlayerLocation.CopyFromOther(player.playerLocation);

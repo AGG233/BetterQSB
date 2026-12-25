@@ -13,19 +13,24 @@ public class SpiralPatches : QSBPatch
 
 	[HarmonyPrefix]
 	[HarmonyPatch(typeof(NomaiText), nameof(NomaiText.SetAsTranslated))]
-	public static void SetAsTranslated(NomaiText __instance, int id)
+	public static bool SetAsTranslated(NomaiText __instance, int id)
 	{
-		if (__instance is GhostWallText)
+		if (Remote || __instance is GhostWallText)
 		{
-			return;
+			return true;
 		}
+
+		// The translator has already rendered the text. Do not mark the
+		// shared entry read or run CheckSetDatabaseCondition on this client.
+		if (Companion.KnowledgeProgressPolicy.SuppressLocal) return false;
 
 		if (__instance.IsTranslated(id))
 		{
-			return;
+			return true;
 		}
 
 		__instance.GetWorldObject<QSBNomaiText>()
 			.SendMessage(new SetAsTranslatedMessage(id));
+		return true;
 	}
 }

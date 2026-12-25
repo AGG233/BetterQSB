@@ -1,4 +1,4 @@
-﻿using HarmonyLib;
+using HarmonyLib;
 using Mirror;
 using OWML.Common;
 using QSB.HUD;
@@ -12,6 +12,12 @@ namespace QSB.Player.Messages;
 
 public class PlayerJoinMessage : QSBMessage
 {
+	// Keep the original join packet layout so both old and new hosts can reject
+	// incompatible peers through the regular version mismatch path.
+	// The release workflow reads this same suffix when checking and creating tags.
+	private const string PatchVersion = "companion.5";
+	private static string NetworkVersion => $"{QSBCore.QSBVersion}-{PatchVersion}";
+
 	private string PlayerName;
 	private string QSBVersion;
 	private string GameVersion;
@@ -23,7 +29,7 @@ public class PlayerJoinMessage : QSBMessage
 	public PlayerJoinMessage(string name)
 	{
 		PlayerName = name;
-		QSBVersion = QSBCore.QSBVersion;
+		QSBVersion = NetworkVersion;
 		GameVersion = QSBCore.GameVersion;
 		DlcInstalled = QSBCore.DLCInstalled;
 		NewHorizonsInstalled = QSBCore.QSBNHAssembly != null;
@@ -62,10 +68,10 @@ public class PlayerJoinMessage : QSBMessage
 	{
 		if (QSBCore.IsHost)
 		{
-			if (QSBVersion != QSBCore.QSBVersion)
+			if (QSBVersion != NetworkVersion)
 			{
-				DebugLog.ToConsole($"Error - Client {PlayerName} connecting with wrong QSB version. (Client:{QSBVersion}, Server:{QSBCore.QSBVersion})", MessageType.Error);
-				new PlayerKickMessage(From, string.Format(QSBLocalization.Current.QSBVersionMismatch, QSBVersion, QSBCore.QSBVersion)).Send();
+				DebugLog.ToConsole($"Error - Client {PlayerName} connecting with wrong QSB version. (Client:{QSBVersion}, Server:{NetworkVersion})", MessageType.Error);
+				new PlayerKickMessage(From, string.Format(QSBLocalization.Current.QSBVersionMismatch, QSBVersion, NetworkVersion)).Send();
 				return;
 			}
 
@@ -83,7 +89,7 @@ public class PlayerJoinMessage : QSBMessage
 				return;
 			}
 
-			if (QSBPlayerManager.PlayerList.Any(x => x.EyeState > EyeState.Observatory))
+			if (Companion.CompanionSession.FinaleActive || QSBPlayerManager.PlayerList.Any(x => x.EyeState > EyeState.Observatory))
 			{
 				DebugLog.ToConsole($"Error - Client {PlayerName} connecting too late into eye scene.", MessageType.Error);
 				new PlayerKickMessage(From, QSBLocalization.Current.GameProgressLimit).Send();

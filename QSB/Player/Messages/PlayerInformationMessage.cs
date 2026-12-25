@@ -1,6 +1,7 @@
-﻿using Mirror;
+using Mirror;
 using OWML.Common;
 using QSB.ClientServerStateSync;
+using QSB.EchoesOfTheEye.DreamWorld.Messages;
 using QSB.Messaging;
 using QSB.Utility;
 
@@ -23,6 +24,10 @@ public class PlayerInformationMessage : QSBMessage
 	private string CurrentPlanet;
 	private string SkinType;
 	private string JetpackType;
+	private bool IsInvisible;
+	private bool InDreamWorld;
+	private int AssignedSimulationLanternId;
+	private DreamSleepPose SleepPose;
 
 	public PlayerInformationMessage()
 	{
@@ -42,6 +47,10 @@ public class PlayerInformationMessage : QSBMessage
 		CurrentPlanet = player.HUDBox == null ? "__UNKNOWN__" : player.HUDBox.CurrentPlanet;
 		SkinType = QSBCore.SkinVariation;
 		JetpackType = QSBCore.JetpackVariation;
+		IsInvisible = player.ManualInvisible;
+		InDreamWorld = player.InDreamWorld;
+		AssignedSimulationLanternId = player.AssignedSimulationLantern?.ObjectId ?? -1;
+		SleepPose = InDreamWorld ? DreamSleepPose.Capture() : default;
 	}
 
 	public override void Serialize(NetworkWriter writer)
@@ -62,6 +71,13 @@ public class PlayerInformationMessage : QSBMessage
 		writer.Write(CurrentPlanet);
 		writer.Write(SkinType);
 		writer.Write(JetpackType);
+		writer.Write(IsInvisible);
+		writer.Write(InDreamWorld);
+		writer.Write(AssignedSimulationLanternId);
+		if (InDreamWorld)
+		{
+			SleepPose.Write(writer);
+		}
 	}
 
 	public override void Deserialize(NetworkReader reader)
@@ -82,6 +98,11 @@ public class PlayerInformationMessage : QSBMessage
 		CurrentPlanet = reader.Read<string>();
 		SkinType = reader.ReadString();
 		JetpackType = reader.ReadString();
+		// A legacy peer can send state while the version rejection is in flight.
+		IsInvisible = reader.Remaining > 0 && reader.Read<bool>();
+		InDreamWorld = reader.Remaining > 0 && reader.Read<bool>();
+		AssignedSimulationLanternId = reader.Remaining >= 4 ? reader.Read<int>() : -1;
+		SleepPose = InDreamWorld ? DreamSleepPose.Read(reader) : default;
 	}
 
 	public override void OnReceiveRemote()
@@ -92,7 +113,7 @@ public class PlayerInformationMessage : QSBMessage
 			var player = QSBPlayerManager.GetPlayer(From);
 			player.Name = PlayerName;
 			player.IsReady = IsReady;
-			player.FlashlightActive = FlashlightActive;
+			player.FlashlightActive = FlashlightActive && !IsInvisible;
 			player.SuitedUp = SuitedUp;
 			
 			player.LocalProbeLauncherEquipped = LocalProbeLauncherEquipped;
@@ -101,23 +122,54 @@ public class PlayerInformationMessage : QSBMessage
 			player.ProbeActive = ProbeActive;
 			player.IsInShip = IsInShip;
 
-			Delay.RunWhen(() => player.IsReady && QSBPlayerManager.LocalPlayer.IsReady, () =>
+			player.SetInvisible(IsInvisible);
+			player.SyncRemoteState(ClientState);
+			if (InDreamWorld)
 			{
+				player.RestoreRemoteDream(AssignedSimulationLanternId, SleepPose, false);
+			}
+			else
+			{
+				player.ExitRemoteDream();
+			}
+
+			var scene = QSBSceneManager.SceneRevision;
+			var revision = ++player.InformationRevision;
+			bool Stale() => scene != QSBSceneManager.SceneRevision || player.InformationRevision != revision
+				|| player.TransformSync == null || !QSBPlayerManager.PlayerList.Contains(player);
+
+			Delay.RunWhen(() => Stale() || (player.IsReady && player.Camera != null
+				&& player.HelmetAnimator != null && QSBPlayerManager.LocalPlayer?.IsReady == true), () =>
+			{
+				if (Stale())
+				{
+					return;
+				}
+
 				player.UpdateObjectsFromStates();
 				player.HelmetAnimator.SetHelmetInstant(HelmetOn);
 				player.Camera.fieldOfView = FieldOfView;
 			});
 
-			Delay.RunWhen(() => player.Body != null, () =>
+			Delay.RunWhen(() => Stale() || (player.Body != null && player.HelmetAnimator != null
+				&& player.HelmetAnimator.FakeHead != null), () =>
 			{
+				if (Stale())
+				{
+					return;
+				}
+
 				var REMOTE_Traveller_HEA_Player_v2 = player.Body.transform.Find("REMOTE_Traveller_HEA_Player_v2");
 				BodyCustomization.BodyCustomizer.Instance.CustomizeRemoteBody(REMOTE_Traveller_HEA_Player_v2.gameObject, player.HelmetAnimator.FakeHead.gameObject, SkinType, JetpackType);
 			});
 
-			player.State = ClientState;
-
-			Delay.RunWhen(() => player.HUDBox != null, () =>
+			Delay.RunWhen(() => Stale() || player.HUDBox != null, () =>
 			{
+				if (Stale())
+				{
+					return;
+				}
+
 				player.HUDBox.PlayerName.text = PlayerName.ToUpper();
 				player.HUDBox.UpdateIcon(CurrentPlanet);
 			});

@@ -24,6 +24,6 @@ public class ClientStateMessage : QSBMessage<ClientState>
 		}
 
 		var player = QSBPlayerManager.GetPlayer(From);
-		player.State = Data;
+		player?.SyncRemoteState(Data);
 	}
 }

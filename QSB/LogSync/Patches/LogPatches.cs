@@ -1,4 +1,4 @@
-﻿using HarmonyLib;
+using HarmonyLib;
 using QSB.LogSync.Messages;
 using QSB.Messaging;
 using QSB.Patches;
@@ -14,7 +14,7 @@ public class LogPatches : QSBPatch
 	[HarmonyPatch(typeof(ShipLogManager), nameof(ShipLogManager.RevealFact))]
 	public static void ShipLogManager_RevealFact(string id, bool saveGame, bool showNotification, bool __result)
 	{
-		if (!__result)
+		if (!__result || QSBPatch.Remote)
 		{
 			return;
 		}

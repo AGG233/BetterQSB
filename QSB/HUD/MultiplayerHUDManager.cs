@@ -4,6 +4,7 @@ using QSB.Localization;
 using QSB.Messaging;
 using QSB.Player;
 using QSB.ServerSettings;
+using QSB.Spectate;
 using QSB.Utility;
 using QSB.WorldSync;
 using System;
@@ -86,7 +87,7 @@ public class MultiplayerHUDManager : MonoBehaviour, IAddComponentOnStart
 
 	public void WriteMessage(string message, Color color)
 	{
-		if (!QSBWorldSync.AllObjectsReady)
+		if (!QSBWorldSync.AllObjectsReady || _textChat == null)
 		{
 			return;
 		}
@@ -183,21 +184,23 @@ public class MultiplayerHUDManager : MonoBehaviour, IAddComponentOnStart
 
 		var inSuit = Locator.GetPlayerSuit().IsWearingHelmet();
 
-		if ((OWInput.IsNewlyPressed(InputLibrary.enter, InputMode.Character) || (Keyboard.current[Key.Slash].wasPressedThisFrame && OWInput.IsInputMode(InputMode.Character)))
-			&& !_writingMessage && inSuit && QSBCore.TextChatInput)
+		var slashPressed = Keyboard.current != null && Keyboard.current[Key.Slash].wasPressedThisFrame;
+		if (!Companion.CompanionSession.BlockShortcuts && !QSBSpectateInput.IsSpectating && !_writingMessage && inSuit && QSBCore.TextChatInput
+			&& (OWInput.IsNewlyPressed(InputLibrary.enter, InputMode.Character)
+				|| (slashPressed && OWInput.IsInputMode(InputMode.Character))))
 		{
 			OWInput.ChangeInputMode(InputMode.KeyboardInput);
 			_writingMessage = true;
 			_inputField.ActivateInputField();
 			_textChat.GetComponent<CanvasGroup>().alpha = 1;
 
-			if (Keyboard.current[Key.Slash].wasPressedThisFrame)
+			if (slashPressed)
 			{
 				Delay.RunNextFrame(() => _inputField.text = "/");
 			}
 		}
 
-		if (Keyboard.current[Key.UpArrow].wasPressedThisFrame && _writingMessage)
+		if (_writingMessage && Keyboard.current != null && Keyboard.current[Key.UpArrow].wasPressedThisFrame)
 		{
 			var currentText = _inputField.text;
 
@@ -308,6 +311,12 @@ public class MultiplayerHUDManager : MonoBehaviour, IAddComponentOnStart
 
 	private void OnWakeUp()
 	{
+		// singleplayer: no other players, no hud to build.
+		if (!QSBCore.IsInMultiplayer)
+		{
+			return;
+		}
+
 		var hudController = Locator.GetPlayerCamera().transform.Find("Helmet").Find("HUDController").GetComponent<HUDCanvas>();
 		var hudCamera = hudController._hudCamera;
 		var hudCanvas = hudCamera.transform.parent.Find("UICanvas");
@@ -433,43 +442,21 @@ public class MultiplayerHUDManager : MonoBehaviour, IAddComponentOnStart
 
 		foreach (var player in QSBPlayerManager.PlayerList)
 		{
-			if (player.IsDead || player.IsLocalPlayer || !player.IsReady)
+			var marker = player.MinimapPlayerMarker;
+			if (marker == null)
 			{
 				continue;
 			}
 
-			if (player.RulesetDetector == null)
+			var visible = ServerSettingsManager.ShowExtraHUD && player.IsReady && !player.IsLocalPlayer
+				&& !player.IsInvisible && !player.IsDeadOrAwaitingRespawn && player.Body != null
+				&& localRuleset != null && player.RulesetDetector != null
+				&& player.RulesetDetector.GetPlanetoidRuleset() == localRuleset;
+			marker.GetComponent<MeshRenderer>().enabled = visible;
+			if (visible)
 			{
-				if (player.Body != null)
-				{
-					DebugLog.ToConsole($"Error - {player.PlayerId}'s RulesetDetector is null.", MessageType.Error);
-				}
-
-				continue;
-			}
-
-			if (player.RulesetDetector.GetPlanetoidRuleset() == null
-				|| player.RulesetDetector.GetPlanetoidRuleset() != localRuleset)
-			{
-				continue;
-			}
-
-			if (player.MinimapPlayerMarker == null)
-			{
-				continue;
-			}
-
-			if (ServerSettingsManager.ShowExtraHUD)
-			{
-				player.MinimapPlayerMarker.localPosition = GetLocalMapPosition(player, minimap);
-				player.MinimapPlayerMarker.LookAt(minimap._globeMeshTransform, minimap._globeMeshTransform.up);
-				player.MinimapPlayerMarker.GetComponent<MeshRenderer>().enabled = true;
-			}
-			else
-			{
-				player.MinimapPlayerMarker.localPosition = Vector3.zero;
-				player.MinimapPlayerMarker.localRotation = Quaternion.identity;
-				player.MinimapPlayerMarker.GetComponent<MeshRenderer>().enabled = false;
+				marker.localPosition = GetLocalMapPosition(player, minimap);
+				marker.LookAt(minimap._globeMeshTransform, minimap._globeMeshTransform.up);
 			}
 		}
 	}
@@ -478,30 +465,19 @@ public class MultiplayerHUDManager : MonoBehaviour, IAddComponentOnStart
 	{
 		foreach (var player in QSBPlayerManager.PlayerList)
 		{
-			if (player.MinimapPlayerMarker == null)
-			{
-				continue;
-			}
-
-			player.MinimapPlayerMarker.GetComponent<MeshRenderer>().enabled = false;
+			player.HideMinimapMarker();
 		}
 	}
 
-	public void ShowMinimap(Minimap minimap)
-	{
-		foreach (var player in QSBPlayerManager.PlayerList)
-		{
-			if (player.MinimapPlayerMarker == null)
-			{
-				continue;
-			}
-
-			player.MinimapPlayerMarker.GetComponent<MeshRenderer>().enabled = true;
-		}
-	}
+	public void ShowMinimap(Minimap minimap) => UpdateMinimapMarkers(minimap);
 
 	private void AddMinimapMarker(PlayerInfo player, Minimap minimap)
 	{
+		if (minimap._minimapMode != Minimap.MinimapMode.Player || player.IsLocalPlayer)
+		{
+			return;
+		}
+
 		player.MinimapPlayerMarker = Instantiate(minimap._probeMarkerTransform);
 		player.MinimapPlayerMarker.parent = minimap._probeMarkerTransform.parent;
 		player.MinimapPlayerMarker.localScale = new Vector3(0.05f, 0.05f, 0.05f);
@@ -515,7 +491,9 @@ public class MultiplayerHUDManager : MonoBehaviour, IAddComponentOnStart
 			_markerMaterial.color = new Color32(218, 115, 255, 255);
 		}
 
-		player.MinimapPlayerMarker.GetComponent<MeshRenderer>().material = _markerMaterial;
+		var renderer = player.MinimapPlayerMarker.GetComponent<MeshRenderer>();
+		renderer.material = _markerMaterial;
+		renderer.enabled = false;
 	}
 
 	private void AddBox(PlayerInfo player)
@@ -555,7 +533,10 @@ public class MultiplayerHUDManager : MonoBehaviour, IAddComponentOnStart
 	private void OnRemovePlayer(PlayerInfo player)
 	{
 		Destroy(player.HUDBox?.gameObject);
-		Destroy(player.MinimapPlayerMarker);
+		if (player.MinimapPlayerMarker != null)
+		{
+			Destroy(player.MinimapPlayerMarker.gameObject);
+		}
 
 		WriteSystemMessage(string.Format(QSBLocalization.Current.PlayerLeftTheGame, player.Name), Color.yellow);
 	}

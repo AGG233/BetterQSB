@@ -12,9 +12,9 @@ public class ContactTriggerMessage : QSBWorldObjectMessage<QSBGhostSensors, bool
 	{
 		var player = QSBPlayerManager.GetPlayer(From);
 
-		if (WorldObject._data.players[player] != null && WorldObject._data.players[player].sensor != null)
+		if (player?.ActiveDreamLantern != null && WorldObject._data.players.TryGetValue(player, out var entry))
 		{
-			WorldObject._data.players[player].sensor.inContactWithPlayer = Data;
+			entry.sensor.inContactWithPlayer = Data;
 		}
 	}
 }
