@@ -2,10 +2,12 @@ using Mirror;
 using QSB.Companion;
 using QSB.Inputs;
 using QSB.Player;
+using QSB.UI;
 using QSB.Utility;
 using System.Collections.Generic;
 using UnityEngine;
 using UnityEngine.InputSystem;
+using UnityEngine.UI;
 
 namespace QSB.HelmetRadio;
 
@@ -41,7 +43,6 @@ public class RadioBeacon : MonoBehaviour, IAddComponentOnStart
 	private const float CooldownSeconds = 30f;
 	private const float SnapshotRetryDelay = 0.75f;
 	private const int SnapshotAttempts = 3;
-	private const float RadioReadoutOffset = 66f;
 
 	private sealed class ServerBeacon
 	{
@@ -68,19 +69,14 @@ public class RadioBeacon : MonoBehaviour, IAddComponentOnStart
 		public float Strength;
 	}
 
-	private struct PanelLine
-	{
-		public string Text;
-		public Color Color;
-		public bool Title;
-	}
-
 	private static readonly Dictionary<uint, ServerBeacon> Server = new();
 	private static readonly Dictionary<uint, ClientBeacon> Beacons = new();
 	private static readonly List<Contact> Contacts = new();
-	private static readonly List<PanelLine> Lines = new();
 	private static readonly List<uint> Keys = new();
 	private static readonly List<uint> RecipientIds = new();
+
+	private static BeaconCardUI _regularCard;
+	private static BeaconCardUI _overlayCard;
 
 	private static bool _registered;
 	private static bool _pendingWorldReset;
@@ -99,14 +95,39 @@ public class RadioBeacon : MonoBehaviour, IAddComponentOnStart
 	private static float _holdStart;
 	private static bool _holdSent;
 
-	private static GUIStyle _bodyStyle;
-	private static GUIStyle _titleStyle;
-
 	private static readonly Color NormalColor = new(0.92f, 0.94f, 0.96f, 0.96f);
 	private static readonly Color HintColor = new(0.68f, 0.73f, 0.78f, 0.94f);
 	private static readonly Color SpeakingColor = new(1f, 0.84f, 0.36f, 1f);
 	private static readonly Color SosColor = new(1f, 0.38f, 0.32f, 1f);
 	private static readonly Color TitleColor = new(1f, 0.86f, 0.66f, 1f);
+
+	private sealed class ContactRowUI
+	{
+		public GameObject Root;
+		public Image ArrowImage;
+		public Text NameText;
+		public Text StatusText;
+		public Image[] SignalBars;
+	}
+
+	private sealed class BeaconCardUI
+	{
+		public GameObject Root;
+		public Image AccentBar;
+		public Image Border;
+		public Text TitleText;
+		public OWUIKeyBadge CloseBadge;
+		public Text CloseLabel;
+		public Text EmptyText;
+		public Transform ContactsRoot;
+		public readonly List<ContactRowUI> Rows = new();
+
+		public GameObject FooterRow;
+		public OWUIKeyBadge SosBadge;
+		public Text SosText;
+		public GameObject ChargeBarRoot;
+		public RectTransform ChargeFill;
+	}
 
 	private void Awake()
 	{
@@ -124,6 +145,7 @@ public class RadioBeacon : MonoBehaviour, IAddComponentOnStart
 		GlobalMessenger.RemoveListener("ResetSimulation", OnSimulationReset);
 		GlobalMessenger.RemoveListener("RestartTimeLoop", OnSimulationReset);
 		GlobalMessenger.RemoveListener("PlayerResurrection", OnPlayerResurrection);
+		DestroyCards();
 	}
 
 	public static void Register()
@@ -150,9 +172,9 @@ public class RadioBeacon : MonoBehaviour, IAddComponentOnStart
 		Server.Clear();
 		Beacons.Clear();
 		Contacts.Clear();
-		Lines.Clear();
 		Keys.Clear();
 		RecipientIds.Clear();
+		HideCards();
 		_pendingWorldReset = false;
 		_pendingRespawnReset = false;
 		_nextRevision = 0;
@@ -1144,52 +1166,31 @@ public class RadioBeacon : MonoBehaviour, IAddComponentOnStart
 		return name;
 	}
 
-	private static string SignalBars(float strength)
+	private static bool TryGetBearingAngle(PlayerInfo target, out float angle)
 	{
-		var filled = Mathf.Clamp(Mathf.CeilToInt(Mathf.Clamp01(strength) * 4f), 0, 4);
-		return "[" + new string('#', filled) + new string('-', 4 - filled) + "]";
-	}
-
-	private static string BearingArrow(PlayerInfo target)
-	{
+		angle = 0f;
 		if (target == null || target.Body == null)
 		{
-			return "  ";
+			return false;
 		}
 
 		var camera = Locator.GetActiveCamera() ?? Locator.GetPlayerCamera();
-		if (camera == null && Locator.GetActiveCamera() != null)
-		{
-			camera = Locator.GetActiveCamera();
-		}
 		if (camera == null)
 		{
-			return "  ";
+			return false;
 		}
 
 		var to = target.Body.transform.position - camera.transform.position;
 		if (to.sqrMagnitude < 0.0001f)
 		{
-			return "  ";
+			return false;
 		}
 
 		to.Normalize();
 		var x = Vector3.Dot(to, camera.transform.right);
 		var z = Vector3.Dot(to, camera.transform.forward);
-		var angle = Mathf.Atan2(x, z) * Mathf.Rad2Deg;
-		var octant = Mathf.RoundToInt(angle / 45f);
-		var index = ((octant % 8) + 8) % 8;
-		return index switch
-		{
-			0 => "↑",
-			1 => "↗",
-			2 => "→",
-			3 => "↘",
-			4 => "↓",
-			5 => "↙",
-			6 => "←",
-			_ => "↖"
-		};
+		angle = Mathf.Atan2(x, z) * Mathf.Rad2Deg;
+		return true;
 	}
 
 	private static void BuildContacts(float now)
@@ -1218,17 +1219,275 @@ public class RadioBeacon : MonoBehaviour, IAddComponentOnStart
 		}
 	}
 
-	private static void AddContactRows(bool locateSpeaking)
+	private void LateUpdate()
 	{
-		foreach (var contact in Contacts)
+		if (!_registered || !NetworkClient.active
+			|| OWTime.IsPaused()
+			|| !GUIMode.AreScreenPromptsVisible()
+			|| OWInput.IsInputMode(InputMode.Map | InputMode.Menu | InputMode.KeyboardInput)
+			|| CompanionSession.BlockShortcuts)
 		{
-			var arrow = contact.Active || (locateSpeaking && contact.Speaking) ? BearingArrow(contact.Player) : "  ";
-			var name = DisplayName(contact.Player);
-			var bars = SignalBars(contact.Strength);
-			string status;
+			HideCards();
+			return;
+		}
+
+		var now = Time.unscaledTime;
+		if (!TryGetLocalReady(out var local, now))
+		{
+			HideCards();
+			return;
+		}
+
+		BuildContacts(now);
+		var knownOwn = TryGetBeaconState(CompanionSession.LocalId, now, out var ownActive, out _, out var ownCooldown);
+		var showRegular = (Contacts.Count > 0 || _holding || (knownOwn && (ownActive || ownCooldown > 0f))) && !_overlayOpen;
+		var showOverlay = _overlayOpen && !CompanionSession.FinaleActive && !CompanionSession.BlockShortcuts
+			&& !OWTime.IsPaused() && IsScopeInputMode() && IsScopeOverlayAvailable(local);
+
+		if (showRegular)
+		{
+			_regularCard ??= CreateCard(CommsHudHost.TopLeftColumn, "CommsReadoutCard", isOverlay: false);
+			_regularCard.Root.transform.SetAsLastSibling();
+			UpdateCard(_regularCard, local, now, isOverlay: false);
+		}
+		else if (_regularCard != null)
+		{
+			_regularCard.Root.SetActive(false);
+		}
+
+		if (showOverlay)
+		{
+			_overlayCard ??= CreateCard(CommsHudHost.TopCenterSlot, "CommsBandOverlayCard", isOverlay: true);
+			UpdateCard(_overlayCard, local, now, isOverlay: true);
+		}
+		else if (_overlayCard != null)
+		{
+			_overlayCard.Root.SetActive(false);
+		}
+	}
+
+	private static void HideCards()
+	{
+		if (_regularCard?.Root != null) _regularCard.Root.SetActive(false);
+		if (_overlayCard?.Root != null) _overlayCard.Root.SetActive(false);
+	}
+
+	private static void DestroyCards()
+	{
+		if (_regularCard?.Root != null) UnityEngine.Object.Destroy(_regularCard.Root);
+		if (_overlayCard?.Root != null) UnityEngine.Object.Destroy(_overlayCard.Root);
+		_regularCard = null;
+		_overlayCard = null;
+	}
+
+	private static BeaconCardUI CreateCard(Transform parent, string name, bool isOverlay)
+	{
+		var rect = OWUIFactory.CreateFramedPanel(
+			parent,
+			name,
+			OWUITheme.HudBackground,
+			OWUITheme.BorderNormal,
+			false,
+			out _,
+			out var border);
+
+		var hlg = rect.gameObject.AddComponent<HorizontalLayoutGroup>();
+		hlg.padding = new RectOffset(0, 16, 0, 0);
+		hlg.spacing = 10f;
+		hlg.childAlignment = TextAnchor.MiddleLeft;
+		hlg.childControlWidth = true;
+		hlg.childControlHeight = true;
+		hlg.childForceExpandWidth = false;
+		hlg.childForceExpandHeight = true;
+
+		var fitter = rect.gameObject.AddComponent<ContentSizeFitter>();
+		fitter.horizontalFit = ContentSizeFitter.FitMode.PreferredSize;
+		fitter.verticalFit = ContentSizeFitter.FitMode.PreferredSize;
+
+		var barRect = OWUIFactory.CreateRect("AccentBar", rect);
+		barRect.gameObject.AddComponent<LayoutElement>().preferredWidth = 4f;
+		var accent = barRect.gameObject.AddComponent<Image>();
+		accent.sprite = OWUIKeyIcons.SolidSprite;
+		accent.color = OWUITheme.PrimaryAmber;
+		accent.raycastTarget = false;
+
+		var col = OWUIFactory.CreateRect("Content", rect);
+		var vlg = col.gameObject.AddComponent<VerticalLayoutGroup>();
+		vlg.padding = new RectOffset(0, 0, 10, 10);
+		vlg.spacing = 6f;
+		vlg.childAlignment = TextAnchor.UpperLeft;
+		vlg.childControlWidth = true;
+		vlg.childControlHeight = true;
+		vlg.childForceExpandWidth = false;
+		vlg.childForceExpandHeight = false;
+
+		var headerRow = OWUIFactory.CreateRect("Header", col);
+		var headerHlg = headerRow.gameObject.AddComponent<HorizontalLayoutGroup>();
+		headerHlg.spacing = 10f;
+		headerHlg.childAlignment = TextAnchor.MiddleLeft;
+		headerHlg.childControlWidth = true;
+		headerHlg.childControlHeight = true;
+		headerHlg.childForceExpandWidth = false;
+		headerHlg.childForceExpandHeight = false;
+
+		var titleText = OWUIFactory.CreateText(headerRow, "Title", "", isOverlay ? 21 : 19, TitleColor, TextAnchor.MiddleLeft, FontStyle.Bold);
+		OWUIKeyBadge closeBadge = null;
+		Text closeLabel = null;
+		if (isOverlay)
+		{
+			closeBadge = OWUIFactory.CreateKeyBadge(headerRow, CompanionKeys.Get(Key.R), 20f);
+			closeLabel = OWUIFactory.CreateText(headerRow, "CloseHint", "", 16, OWUITheme.MutedText);
+		}
+
+		var emptyText = OWUIFactory.CreateText(col, "Empty", "", 18, HintColor);
+		emptyText.gameObject.SetActive(false);
+
+		var contactsRoot = OWUIFactory.CreateRect("Contacts", col);
+		var contactsVlg = contactsRoot.gameObject.AddComponent<VerticalLayoutGroup>();
+		contactsVlg.spacing = 5f;
+		contactsVlg.childAlignment = TextAnchor.UpperLeft;
+		contactsVlg.childControlWidth = true;
+		contactsVlg.childControlHeight = true;
+		contactsVlg.childForceExpandWidth = false;
+		contactsVlg.childForceExpandHeight = false;
+
+		var footerRow = OWUIFactory.CreateRect("Footer", col);
+		var footerHlg = footerRow.gameObject.AddComponent<HorizontalLayoutGroup>();
+		footerHlg.spacing = 8f;
+		footerHlg.childAlignment = TextAnchor.MiddleLeft;
+		footerHlg.childControlWidth = true;
+		footerHlg.childControlHeight = true;
+		footerHlg.childForceExpandWidth = false;
+		footerHlg.childForceExpandHeight = false;
+
+		var sosBadge = OWUIFactory.CreateKeyBadge(footerRow, CompanionKeys.Get(Key.G), 20f);
+		var sosText = OWUIFactory.CreateText(footerRow, "SosText", "", 17, HintColor);
+
+		var chargeRoot = OWUIFactory.CreateFramedPanel(footerRow, "ChargeBar", new Color(0.06f, 0.07f, 0.09f, 0.95f), OWUITheme.BorderSubtle, false, out _, out _);
+		var chargeLayout = chargeRoot.gameObject.AddComponent<LayoutElement>();
+		chargeLayout.preferredWidth = 104f;
+		chargeLayout.preferredHeight = 10f;
+		var chargeInner = OWUIFactory.CreateRect("Inner", chargeRoot);
+		OWUIFactory.Stretch(chargeInner, 1.5f);
+		var chargeFillRect = OWUIFactory.CreateRect("Fill", chargeInner);
+		chargeFillRect.anchorMin = Vector2.zero;
+		chargeFillRect.anchorMax = new Vector2(0f, 1f);
+		chargeFillRect.offsetMin = Vector2.zero;
+		chargeFillRect.offsetMax = Vector2.zero;
+		var chargeFillImg = chargeFillRect.gameObject.AddComponent<Image>();
+		chargeFillImg.sprite = OWUIKeyIcons.SolidSprite;
+		chargeFillImg.color = SpeakingColor;
+		chargeFillImg.raycastTarget = false;
+
+		return new BeaconCardUI
+		{
+			Root = rect.gameObject,
+			AccentBar = accent,
+			Border = border,
+			TitleText = titleText,
+			CloseBadge = closeBadge,
+			CloseLabel = closeLabel,
+			EmptyText = emptyText,
+			ContactsRoot = contactsRoot,
+			FooterRow = footerRow.gameObject,
+			SosBadge = sosBadge,
+			SosText = sosText,
+			ChargeBarRoot = chargeRoot.gameObject,
+			ChargeFill = chargeFillRect
+		};
+	}
+
+	private static ContactRowUI CreateContactRow(Transform parent)
+	{
+		var row = OWUIFactory.CreateRect("ContactRow", parent);
+		var hlg = row.gameObject.AddComponent<HorizontalLayoutGroup>();
+		hlg.spacing = 9f;
+		hlg.childAlignment = TextAnchor.MiddleLeft;
+		hlg.childControlWidth = true;
+		hlg.childControlHeight = true;
+		hlg.childForceExpandWidth = false;
+		hlg.childForceExpandHeight = false;
+
+		var arrowBox = OWUIFactory.CreateRect("Bearing", row);
+		var arrowLayout = arrowBox.gameObject.AddComponent<LayoutElement>();
+		arrowLayout.preferredWidth = 18f;
+		arrowLayout.preferredHeight = 18f;
+		var arrowImg = arrowBox.gameObject.AddComponent<Image>();
+		arrowImg.sprite = OWUIKeyIcons.ArrowUpSprite;
+		arrowImg.preserveAspect = true;
+		arrowImg.raycastTarget = false;
+
+		var nameText = OWUIFactory.CreateText(row, "Name", "", 18, NormalColor);
+		var statusText = OWUIFactory.CreateText(row, "Status", "", 17, SpeakingColor, TextAnchor.MiddleLeft, FontStyle.Bold);
+
+		var barsBox = OWUIFactory.CreateRect("SignalBars", row);
+		var barsHlg = barsBox.gameObject.AddComponent<HorizontalLayoutGroup>();
+		barsHlg.spacing = 2f;
+		barsHlg.childAlignment = TextAnchor.LowerLeft;
+		barsHlg.childControlWidth = false;
+		barsHlg.childControlHeight = false;
+		barsHlg.childForceExpandWidth = false;
+		barsHlg.childForceExpandHeight = false;
+
+		var bars = new Image[4];
+		for (var i = 0; i < 4; i++)
+		{
+			var barRect = OWUIFactory.CreateRect("Bar" + i, barsBox);
+			barRect.sizeDelta = new Vector2(4f, 6f + i * 3f);
+			var barImg = barRect.gameObject.AddComponent<Image>();
+			barImg.sprite = OWUIKeyIcons.SolidSprite;
+			barImg.raycastTarget = false;
+			bars[i] = barImg;
+		}
+
+		return new ContactRowUI
+		{
+			Root = row.gameObject,
+			ArrowImage = arrowImg,
+			NameText = nameText,
+			StatusText = statusText,
+			SignalBars = bars
+		};
+	}
+
+	private static void UpdateCard(BeaconCardUI card, PlayerInfo local, float now, bool isOverlay)
+	{
+		card.Root.SetActive(true);
+		card.TitleText.text = isOverlay
+			? T("TRAVELER COMMS BAND", "旅行者通讯频段")
+			: T("TRAVELER COMMS", "旅行者通讯");
+		OWUIFactory.RefreshTextFont(card.TitleText);
+
+		if (isOverlay && card.CloseBadge != null && card.CloseLabel != null)
+		{
+			card.CloseBadge.SetKey(CompanionKeys.Get(Key.R));
+			card.CloseLabel.text = T("CLOSE", "关闭");
+			OWUIFactory.RefreshTextFont(card.CloseLabel);
+		}
+
+		var anySos = false;
+		while (card.Rows.Count < Contacts.Count)
+		{
+			card.Rows.Add(CreateContactRow(card.ContactsRoot));
+		}
+
+		for (var i = 0; i < card.Rows.Count; i++)
+		{
+			var row = card.Rows[i];
+			if (i >= Contacts.Count)
+			{
+				row.Root.SetActive(false);
+				continue;
+			}
+
+			var contact = Contacts[i];
+			row.Root.SetActive(true);
+
 			Color color;
+			string status;
 			if (contact.Active)
 			{
+				anySos = true;
 				status = T("SOS", "求救") + " " + Mathf.CeilToInt(contact.Remaining) + "s";
 				if (contact.Speaking)
 				{
@@ -1244,185 +1503,108 @@ public class RadioBeacon : MonoBehaviour, IAddComponentOnStart
 			else
 			{
 				status = T("QUIET", "静默");
-				color = NormalColor;
+				color = HintColor;
 			}
 
-			Lines.Add(new PanelLine
+			var angle = 0f;
+			var showArrow = (contact.Active || (isOverlay && contact.Speaking))
+				&& TryGetBearingAngle(contact.Player, out angle);
+			row.ArrowImage.enabled = showArrow;
+			if (showArrow)
 			{
-				Text = arrow + " " + name + "  " + status + "  " + bars,
-				Color = color
-			});
+				row.ArrowImage.color = color;
+				row.ArrowImage.rectTransform.localEulerAngles = new Vector3(0f, 0f, -angle);
+			}
+
+			row.NameText.text = DisplayName(contact.Player);
+			row.NameText.color = NormalColor;
+			OWUIFactory.RefreshTextFont(row.NameText);
+
+			row.StatusText.text = status;
+			row.StatusText.color = color;
+			OWUIFactory.RefreshTextFont(row.StatusText);
+
+			var filled = Mathf.Clamp(Mathf.CeilToInt(Mathf.Clamp01(contact.Strength) * 4f), 0, 4);
+			for (var b = 0; b < 4; b++)
+			{
+				row.SignalBars[b].color = b < filled
+					? (contact.Active ? SosColor : OWUITheme.SignalCyan)
+					: new Color(0.28f, 0.32f, 0.38f, 0.55f);
+			}
 		}
+
+		card.ContactsRoot.gameObject.SetActive(Contacts.Count > 0);
+		if (isOverlay && Contacts.Count == 0)
+		{
+			card.EmptyText.gameObject.SetActive(true);
+			card.EmptyText.text = T("No contacts", "当前无可用队友");
+			OWUIFactory.RefreshTextFont(card.EmptyText);
+		}
+		else
+		{
+			card.EmptyText.gameObject.SetActive(false);
+		}
+
+		UpdateCardFooter(card, local, now, ref anySos);
+
+		var cardAccent = anySos ? SosColor : OWUITheme.PrimaryAmber;
+		card.AccentBar.color = cardAccent;
+		card.Border.color = new Color(cardAccent.r, cardAccent.g, cardAccent.b, 0.65f);
 	}
 
-	private static void AppendSosStatus()
+	private static void UpdateCardFooter(BeaconCardUI card, PlayerInfo local, float now, ref bool anySos)
 	{
-		var now = Time.unscaledTime;
 		var known = TryGetBeaconState(CompanionSession.LocalId, now, out var active, out var activeRemaining, out var cooldownRemaining);
+		var gKey = CompanionKeys.Get(Key.G);
+		card.SosBadge.SetKey(gKey);
+
 		if (known && active)
 		{
-			Lines.Add(new PanelLine
-			{
-				Text = T("SOS ACTIVE", "求救中") + "  " + Mathf.CeilToInt(activeRemaining) + "s   "
-					+ T("[" + KeyName(Key.G) + "] cancel", "[" + KeyName(Key.G) + "] 取消"),
-				Color = SosColor
-			});
+			anySos = true;
+			card.FooterRow.SetActive(true);
+			card.SosBadge.Root.SetActive(true);
+			card.ChargeBarRoot.SetActive(false);
+			card.SosText.color = SosColor;
+			card.SosText.text = T("SOS ACTIVE", "求救中") + "  " + Mathf.CeilToInt(activeRemaining) + "s · " + T("cancel", "取消");
+			OWUIFactory.RefreshTextFont(card.SosText);
 			return;
 		}
 
 		if (known && cooldownRemaining > 0f)
 		{
-			Lines.Add(new PanelLine
-			{
-				Text = T("SOS cooldown", "求救冷却") + "  " + Mathf.CeilToInt(cooldownRemaining) + "s",
-				Color = HintColor
-			});
+			card.FooterRow.SetActive(true);
+			card.SosBadge.Root.SetActive(false);
+			card.ChargeBarRoot.SetActive(false);
+			card.SosText.color = HintColor;
+			card.SosText.text = T("SOS cooldown", "求救冷却") + "  " + Mathf.CeilToInt(cooldownRemaining) + "s";
+			OWUIFactory.RefreshTextFont(card.SosText);
 			return;
 		}
 
 		if (_holding)
 		{
 			var elapsed = Mathf.Clamp(now - _holdStart, 0f, HoldSeconds);
-			Lines.Add(new PanelLine
-			{
-				Text = T("SOS charge", "求救蓄力") + "  " + elapsed.ToString("0.0") + "/2.0s",
-				Color = SpeakingColor
-			});
+			card.FooterRow.SetActive(true);
+			card.SosBadge.Root.SetActive(false);
+			card.ChargeBarRoot.SetActive(true);
+			card.ChargeFill.anchorMax = new Vector2(Mathf.Clamp01(elapsed / HoldSeconds), 1f);
+			card.SosText.color = SpeakingColor;
+			card.SosText.text = T("SOS charge", "求救蓄力") + "  " + elapsed.ToString("0.0") + "/2.0s";
+			OWUIFactory.RefreshTextFont(card.SosText);
 			return;
 		}
 
-		if (!TryGetLocalReady(out var local, now) || !CanUseDistressInput(local) || local.IsInvisible)
+		if (!CanUseDistressInput(local) || local.IsInvisible)
 		{
+			card.FooterRow.SetActive(false);
 			return;
 		}
 
-		Lines.Add(new PanelLine
-		{
-			Text = T("[" + KeyName(Key.G) + "] hold 2s  SOS", "[" + KeyName(Key.G) + "] 长按2秒 求救"),
-			Color = HintColor
-		});
-	}
-
-	private void OnGUI()
-	{
-		if (Event.current.type != EventType.Repaint)
-		{
-			return;
-		}
-
-		if (!_registered || !NetworkClient.active)
-		{
-			return;
-		}
-
-		if (OWInput.IsInputMode(InputMode.Map | InputMode.Menu)
-			|| CompanionSession.BlockShortcuts)
-		{
-			return;
-		}
-
-		var now = Time.unscaledTime;
-		if (!TryGetLocalReady(out var local, now))
-		{
-			return;
-		}
-
-		BuildContacts(now);
-		var knownOwn = TryGetBeaconState(CompanionSession.LocalId, now, out var ownActive, out _, out var ownCooldown);
-		var showRegular = Contacts.Count > 0 || _holding || (knownOwn && (ownActive || ownCooldown > 0f));
-		if (showRegular && !_overlayOpen)
-		{
-			Lines.Clear();
-			Lines.Add(new PanelLine { Text = T("TRAVELER COMMS", "旅行者通讯"), Color = TitleColor, Title = true });
-			AddContactRows(false);
-			AppendSosStatus();
-			DrawPanel(Lines, false, RadioReadoutOffset);
-		}
-
-		if (_overlayOpen && !CompanionSession.FinaleActive && !CompanionSession.BlockShortcuts
-			&& !OWTime.IsPaused() && IsScopeInputMode() && IsScopeOverlayAvailable(local))
-		{
-			Lines.Clear();
-			Lines.Add(new PanelLine
-			{
-				Text = T("TRAVELER COMMS BAND   [" + KeyName(Key.R) + "] CLOSE",
-					"旅行者通讯频段   [" + KeyName(Key.R) + "] 关闭"),
-				Color = TitleColor,
-				Title = true
-			});
-			if (Contacts.Count == 0)
-			{
-				Lines.Add(new PanelLine { Text = T("No contacts", "当前无可用队友"), Color = HintColor });
-			}
-			else
-			{
-				AddContactRows(true);
-			}
-			AppendSosStatus();
-			DrawPanel(Lines, true, RadioReadoutOffset);
-		}
-	}
-
-	private static GUIStyle Style(ref GUIStyle style, int fontSize, bool bold)
-	{
-		if (style == null)
-		{
-			style = new GUIStyle(GUI.skin.label);
-		}
-
-		var dynamicFont = TextTranslation.GetFont(true);
-		style.font = dynamicFont != null ? dynamicFont : GUI.skin.font;
-		style.fontSize = fontSize;
-		style.fontStyle = bold ? FontStyle.Bold : FontStyle.Normal;
-		style.richText = false;
-		style.wordWrap = false;
-		style.alignment = TextAnchor.MiddleLeft;
-		style.clipping = TextClipping.Overflow;
-		return style;
-	}
-
-	private static void DrawPanel(List<PanelLine> lines, bool centered, float topOffset = 0f)
-	{
-		if (lines.Count == 0)
-		{
-			return;
-		}
-
-		var fontSize = Mathf.Clamp(Mathf.RoundToInt(Screen.height / 64f), 14, 30);
-		var titleSize = fontSize + Mathf.Max(2, fontSize / 8);
-		var body = Style(ref _bodyStyle, fontSize, false);
-		var title = Style(ref _titleStyle, titleSize, true);
-		var pad = Mathf.Max(6f, fontSize * 0.5f);
-		var gap = Mathf.Max(1f, fontSize * 0.12f);
-		var maxText = 0f;
-		var contentHeight = 0f;
-		foreach (var line in lines)
-		{
-			var style = line.Title ? title : body;
-			var size = style.CalcSize(new GUIContent(line.Text));
-			maxText = Mathf.Max(maxText, size.x);
-			contentHeight += size.y + gap;
-		}
-
-		var margin = Mathf.Max(10f, Screen.width * 0.012f);
-		var width = Mathf.Min(maxText + pad * 2f, Screen.width - margin * 2f);
-		var height = contentHeight - gap + pad * 2f;
-		var x = centered ? (Screen.width - width) * 0.5f : margin;
-		var y = margin + topOffset;
-
-		var previousColor = GUI.color;
-		GUI.color = new Color(0f, 0f, 0f, 0.56f);
-		GUI.DrawTexture(new Rect(x, y, width, height), Texture2D.whiteTexture);
-		GUI.color = previousColor;
-
-		var lineY = y + pad;
-		foreach (var line in lines)
-		{
-			var style = line.Title ? title : body;
-			var size = style.CalcSize(new GUIContent(line.Text));
-			style.normal.textColor = line.Color;
-			GUI.Label(new Rect(x + pad, lineY, width - pad * 2f, size.y), line.Text, style);
-			lineY += size.y + gap;
-		}
+		card.FooterRow.SetActive(true);
+		card.SosBadge.Root.SetActive(true);
+		card.ChargeBarRoot.SetActive(false);
+		card.SosText.color = HintColor;
+		card.SosText.text = T("hold 2s  SOS", "长按2秒 求救");
+		OWUIFactory.RefreshTextFont(card.SosText);
 	}
 }

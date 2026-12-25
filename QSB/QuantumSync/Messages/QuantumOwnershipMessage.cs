@@ -1,4 +1,4 @@
-﻿using Mirror;
+using Mirror;
 using QSB.Messaging;
 using QSB.Player;
 using QSB.QuantumSync.WorldObjects;
@@ -62,7 +62,18 @@ public class QuantumOwnershipMessage : QSBWorldObjectMessage<IQSBQuantumObject, 
 
 			if (Data == 0)
 			{
-				return WorldObject.ControllingPlayer != 0;
+				if (WorldObject.ControllingPlayer == 0)
+				{
+					return false;
+				}
+				if (From == WorldObject.ControllingPlayer)
+				{
+					return true;
+				}
+				// The host may also force a release when the owner left or the
+				// object was disabled, which is the only non-owner release.
+				var hostPlayer = QSBPlayerManager.PlayerList.FirstOrDefault();
+				return ForceTakeover && hostPlayer != null && From == hostPlayer.PlayerId;
 			}
 
 			if (WorldObject.ControllingPlayer == 0)

@@ -724,6 +724,7 @@ public class RadioEnvironment : MonoBehaviour, IAddComponentOnStart
 	private static void RecordLoss(uint id, RadioState state)
 	{
 		if (state.CutOff && States.TryGetValue(id, out var old) && !old.CutOff && !old.Dream
+			&& !PlayerState.InDreamWorld()
 			&& (!HelmetRadioManager.PrivateChannel || CompanionSession.IsCompanion(id))
 			&& Evaluate(id, CompanionSession.LocalId, false).Allowed)
 		{
@@ -1090,16 +1091,16 @@ public class RadioEnvironment : MonoBehaviour, IAddComponentOnStart
 
 	private static float ComputeLocalStaticVolume()
 	{
+		// The dream body is not in the solar system: no supernova static at all.
+		if (PlayerState.InDreamWorld())
+		{
+			return 0f;
+		}
 		var supernovaStrength = RadioHabituation.Strength(RadioEvent.Supernova);
 		var localId = CompanionSession.LocalId;
 		if (IsCutOff(localId) || Time.unscaledTime < _burstUntil)
 		{
 			return 0.62f * supernovaStrength * Mathf.Clamp01((_burstUntil - Time.unscaledTime) * 2f);
-		}
-
-		if (PlayerState.InDreamWorld())
-		{
-			return 0f;
 		}
 
 		var volume = 0f;

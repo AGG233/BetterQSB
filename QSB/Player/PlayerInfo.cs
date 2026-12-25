@@ -207,7 +207,6 @@ public partial class PlayerInfo
 		if (IsInvisible)
 		{
 			HideMinimapMarker();
-			FlashlightActive = false;
 			HidePersonalLights();
 		}
 		else

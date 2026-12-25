@@ -90,7 +90,7 @@ public class SpectateManager : MonoBehaviour, IAddComponentOnStart, SunLightCont
 		&& !player.IsDeadOrAwaitingRespawn;
 
 	private static bool CanSpectate(PlayerInfo player) =>
-		IsAlive(player) && !player.IsLocalPlayer && player.Body != null
+		IsAlive(player) && !player.IsLocalPlayer && !player.IsInvisible && player.Body != null
 		&& player.Camera != null && player.Camera.mainCamera != null;
 
 	private static PlayerInfo[] GetSpectatablePlayers() =>

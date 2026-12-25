@@ -4,6 +4,7 @@ using QSB.Companion;
 using QSB.Player;
 using QSB.Player.TransformSync;
 using QSB.Spectate;
+using QSB.UI;
 using QSB.Utility;
 using System;
 using System.Collections.Generic;
@@ -39,6 +40,7 @@ public partial class TravelJournalManager : MonoBehaviour, IAddComponentOnStart
 	private readonly JournalPublication _publication = new();
 	private readonly Dictionary<string, JournalEntry> _relay = new();
 	private readonly Dictionary<uint, Dictionary<string, JournalEntry>> _finalIncoming = new();
+	private readonly Dictionary<string, uint> _finalIdOwners = new();
 	private readonly HashSet<uint> _finalExpected = new();
 	private readonly HashSet<uint> _finalDone = new();
 	private readonly List<JournalEntry> _finalPublic = new();
@@ -71,6 +73,9 @@ public partial class TravelJournalManager : MonoBehaviour, IAddComponentOnStart
 	private int _serverFinalRound;
 	private int _submittedRound;
 	private int _resultRound = -1;
+	private bool _finalResultReceived;
+	private int _finalSubmitAttemptRound;
+	private float _lastFinalSubmitAt;
 	private string _finalRequestJourney;
 	private float _clientFinalRequestAt;
 	private float _clientLeftCreditsAt;
@@ -83,6 +88,12 @@ public partial class TravelJournalManager : MonoBehaviour, IAddComponentOnStart
 	private LoadManager.FadeType _pendingFadeType = LoadManager.FadeType.ToBlack;
 	private float _pendingFadeLength = 0.5f;
 	private bool _pendingPauseDuringFade = true;
+	private bool _pauseLocked;
+	private bool _hasSavedInput;
+	private InputMode _savedInputMode;
+	private bool _hasSavedCursor;
+	private CursorLockMode _savedCursorLock;
+	private bool _savedCursorVisible;
 
 	private void Awake()
 	{
@@ -100,6 +111,8 @@ public partial class TravelJournalManager : MonoBehaviour, IAddComponentOnStart
 		{
 			Instance = null;
 		}
+		CloseJournalInternal();
+		DestroyJournalUI();
 		IsOpen = false;
 	}
 
@@ -158,6 +171,16 @@ public partial class TravelJournalManager : MonoBehaviour, IAddComponentOnStart
 		TickHotkey();
 	}
 
+	private void LateUpdate()
+	{
+		if (Instance != this)
+		{
+			return;
+		}
+
+		TickJournalUI();
+	}
+
 	private static void RegisterSessionHandlers()
 	{
 		NetworkClient.UnregisterHandler<JournalSnapshotEntry>();
@@ -166,12 +189,14 @@ public partial class TravelJournalManager : MonoBehaviour, IAddComponentOnStart
 		NetworkClient.UnregisterHandler<JournalFinalRequest>();
 		NetworkClient.UnregisterHandler<JournalFinalResultEntry>();
 		NetworkClient.UnregisterHandler<JournalFinalResultDone>();
+		NetworkClient.UnregisterHandler<JournalFinalAck>();
 		NetworkClient.RegisterHandler<JournalSnapshotEntry>(msg => Instance?.ClientOnSnapshotEntry(msg));
 		NetworkClient.RegisterHandler<JournalSnapshotDone>(msg => Instance?.ClientOnSnapshotDone(msg));
 		NetworkClient.RegisterHandler<JournalForward>(msg => Instance?.ClientOnForward(msg));
 		NetworkClient.RegisterHandler<JournalFinalRequest>(msg => Instance?.ClientOnFinalRequest(msg));
 		NetworkClient.RegisterHandler<JournalFinalResultEntry>(msg => Instance?.ClientOnFinalResultEntry(msg));
 		NetworkClient.RegisterHandler<JournalFinalResultDone>(msg => Instance?.ClientOnFinalResultDone(msg));
+		NetworkClient.RegisterHandler<JournalFinalAck>(msg => Instance?.ClientOnFinalAck(msg));
 
 		if (NetworkServer.active && !_serverHandlersRegistered)
 		{
@@ -199,6 +224,7 @@ public partial class TravelJournalManager : MonoBehaviour, IAddComponentOnStart
 		NetworkClient.UnregisterHandler<JournalFinalRequest>();
 		NetworkClient.UnregisterHandler<JournalFinalResultEntry>();
 		NetworkClient.UnregisterHandler<JournalFinalResultDone>();
+		NetworkClient.UnregisterHandler<JournalFinalAck>();
 		NetworkServer.UnregisterHandler<JournalHello>();
 		NetworkServer.UnregisterHandler<JournalUpsert>();
 		NetworkServer.UnregisterHandler<JournalRetract>();
@@ -250,6 +276,7 @@ public partial class TravelJournalManager : MonoBehaviour, IAddComponentOnStart
 		_incomingFinal.Clear();
 		_finalPublic.Clear();
 		_finalIncoming.Clear();
+		_finalIdOwners.Clear();
 		_finalExpected.Clear();
 		_finalDone.Clear();
 		_dirtyEntries.Clear();
@@ -272,6 +299,9 @@ public partial class TravelJournalManager : MonoBehaviour, IAddComponentOnStart
 		_serverFinalRound = 0;
 		_submittedRound = 0;
 		_resultRound = -1;
+		_finalResultReceived = false;
+		_finalSubmitAttemptRound = 0;
+		_lastFinalSubmitAt = 0f;
 		_finalRequestJourney = null;
 		_leftCreditsFinal = false;
 		_memorialShowing = false;
@@ -302,6 +332,7 @@ public partial class TravelJournalManager : MonoBehaviour, IAddComponentOnStart
 		_relay.Clear();
 		_incomingFinal.Clear();
 		_finalIncoming.Clear();
+		_finalIdOwners.Clear();
 		_finalExpected.Clear();
 		_finalDone.Clear();
 		_dirtyEntries.Clear();
@@ -323,6 +354,9 @@ public partial class TravelJournalManager : MonoBehaviour, IAddComponentOnStart
 		_serverFinalRound = 0;
 		_submittedRound = 0;
 		_resultRound = -1;
+		_finalResultReceived = false;
+		_finalSubmitAttemptRound = 0;
+		_lastFinalSubmitAt = 0f;
 		_finalRequestJourney = null;
 		_leftCreditsFinal = false;
 		_bypassMemorialHold = false;
@@ -370,6 +404,7 @@ public partial class TravelJournalManager : MonoBehaviour, IAddComponentOnStart
 			_finalExpected.Clear();
 			_finalDone.Clear();
 			_finalIncoming.Clear();
+			_finalIdOwners.Clear();
 		}
 
 		_storeKey = targetKey;
@@ -390,6 +425,7 @@ public partial class TravelJournalManager : MonoBehaviour, IAddComponentOnStart
 			_finalExpected.Clear();
 			_finalDone.Clear();
 			_finalIncoming.Clear();
+			_finalIdOwners.Clear();
 		}
 	}
 
@@ -442,6 +478,9 @@ public partial class TravelJournalManager : MonoBehaviour, IAddComponentOnStart
 		_serverFinalRound = 0;
 		_submittedRound = 0;
 		_resultRound = -1;
+		_finalResultReceived = false;
+		_finalSubmitAttemptRound = 0;
+		_lastFinalSubmitAt = 0f;
 		_finalRequestJourney = null;
 		_incomingFinal.Clear();
 		_leftCreditsFinal = false;
@@ -478,6 +517,9 @@ public partial class TravelJournalManager : MonoBehaviour, IAddComponentOnStart
 			_serverFinalRound = 0;
 			_submittedRound = 0;
 			_resultRound = -1;
+			_finalResultReceived = false;
+			_finalSubmitAttemptRound = 0;
+			_lastFinalSubmitAt = 0f;
 			_finalRequestJourney = null;
 			_incomingFinal.Clear();
 			_finalPublic.Clear();
@@ -493,6 +535,7 @@ public partial class TravelJournalManager : MonoBehaviour, IAddComponentOnStart
 				_finalExpected.Clear();
 				_finalDone.Clear();
 				_finalIncoming.Clear();
+				_finalIdOwners.Clear();
 			}
 		}
 		else if (newScene == OWScene.PostCreditsScene)
@@ -525,6 +568,7 @@ public partial class TravelJournalManager : MonoBehaviour, IAddComponentOnStart
 			ResetClientSync();
 			_serverFinalRound = 0;
 			_submittedRound = 0;
+			_finalResultReceived = false;
 			_incomingFinal.Clear();
 		}
 		_wasEnabled = enabled;
@@ -550,8 +594,10 @@ public partial class TravelJournalManager : MonoBehaviour, IAddComponentOnStart
 				_finalExpected.Clear();
 				_finalDone.Clear();
 				_finalIncoming.Clear();
+				_finalIdOwners.Clear();
 				_serverFinalRound = 0;
 				_submittedRound = 0;
+				_finalResultReceived = false;
 				_incomingFinal.Clear();
 			}
 		}
@@ -627,7 +673,7 @@ public partial class TravelJournalManager : MonoBehaviour, IAddComponentOnStart
 		IsOpen = true;
 		_deleteConfirmId = null;
 		_deleteConfirmAt = 0f;
-		GUIUtility.keyboardControl = 0;
+		ClearTextFocus();
 		if (string.IsNullOrEmpty(_selectedId) || FindEntry(_selectedId) is not { Deleted: false })
 		{
 			var own = _entries
@@ -636,10 +682,48 @@ public partial class TravelJournalManager : MonoBehaviour, IAddComponentOnStart
 				.FirstOrDefault();
 			_selectedId = own?.Id;
 		}
+
+		_savedCursorLock = Cursor.lockState;
+		_savedCursorVisible = Cursor.visible;
+		_hasSavedCursor = true;
+		Cursor.lockState = CursorLockMode.None;
+		Cursor.visible = true;
+
+		if (!_pauseLocked)
+		{
+			try
+			{
+				Locator.GetPauseCommandListener()?.AddPauseCommandLock();
+				_pauseLocked = true;
+			}
+			catch
+			{
+			}
+		}
+
+		try
+		{
+			if (OWInput.SharedInputManager != null)
+			{
+				_savedInputMode = OWInput.GetInputMode();
+				_hasSavedInput = true;
+				if (!OWInput.IsInputMode(InputMode.KeyboardInput))
+				{
+					OWInput.ChangeInputMode(InputMode.KeyboardInput);
+				}
+			}
+		}
+		catch
+		{
+		}
+
+		OWUITheme.PlayOpenMenu();
+		RefreshEditorUI(forceScrollReset: true);
 	}
 
 	private void CloseJournalInternal()
 	{
+		var wasOpen = IsOpen;
 		try
 		{
 			CommitDirtyText();
@@ -652,7 +736,47 @@ public partial class TravelJournalManager : MonoBehaviour, IAddComponentOnStart
 		_journalKeyArmed = false;
 		_deleteConfirmId = null;
 		_deleteConfirmAt = 0f;
-		GUIUtility.keyboardControl = 0;
+		ClearTextFocus();
+
+		if (_pauseLocked)
+		{
+			_pauseLocked = false;
+			try
+			{
+				Locator.GetPauseCommandListener()?.RemovePauseCommandLock();
+			}
+			catch
+			{
+			}
+		}
+
+		if (_hasSavedInput)
+		{
+			_hasSavedInput = false;
+			try
+			{
+				if (OWInput.SharedInputManager != null)
+				{
+					OWInput.ChangeInputMode(_savedInputMode);
+				}
+			}
+			catch
+			{
+			}
+		}
+
+		if (_hasSavedCursor)
+		{
+			_hasSavedCursor = false;
+			Cursor.lockState = _savedCursorLock;
+			Cursor.visible = _savedCursorVisible;
+		}
+
+		if (wasOpen)
+		{
+			OWUITheme.PlayCloseMenu();
+		}
+		HideEditorUI();
 	}
 
 	private bool _journalKeyArmed;
@@ -675,7 +799,7 @@ public partial class TravelJournalManager : MonoBehaviour, IAddComponentOnStart
 
 		if (IsOpen)
 		{
-			if (GUIUtility.keyboardControl != 0)
+			if (IsTextInputFocused())
 			{
 				return;
 			}
@@ -752,7 +876,7 @@ public partial class TravelJournalManager : MonoBehaviour, IAddComponentOnStart
 		var entry = BuildNewEntry();
 		_entries.Add(entry);
 		_selectedId = entry.Id;
-		_editScroll = Vector2.zero;
+		ResetEditorScroll();
 		_deleteConfirmId = null;
 		_deleteConfirmAt = 0f;
 		SaveStore();
@@ -1460,7 +1584,7 @@ public partial class TravelJournalManager : MonoBehaviour, IAddComponentOnStart
 		}
 		else
 		{
-			if (_relay.Values.Count(e => e.AuthorId == senderId) >= JournalLimits.MaxEntriesPerAuthor)
+			if (JournalWire.CountLiveShares(_relay.Values, senderId) >= JournalLimits.MaxEntriesPerAuthor)
 			{
 				return;
 			}
@@ -1575,10 +1699,11 @@ public partial class TravelJournalManager : MonoBehaviour, IAddComponentOnStart
 		_finalRound++;
 		_finalRoundStarted = true;
 		_finalizationActive = true;
-		_finalDeadline = Time.unscaledTime + FinalWaitSeconds;
+		TouchFinalization();
 		_finalExpected.Clear();
 		_finalDone.Clear();
 		_finalIncoming.Clear();
+		_finalIdOwners.Clear();
 
 		foreach (var pair in NetworkServer.connections)
 		{
@@ -1601,6 +1726,8 @@ public partial class TravelJournalManager : MonoBehaviour, IAddComponentOnStart
 			});
 		}
 	}
+
+	private void TouchFinalization() => _finalDeadline = Time.unscaledTime + FinalWaitSeconds;
 
 	private void TickFinalization()
 	{
@@ -1632,14 +1759,24 @@ public partial class TravelJournalManager : MonoBehaviour, IAddComponentOnStart
 		if (!NetworkServer.active && _sessionBound && CompanionSession.Enabled
 			&& NetworkClient.active && CompanionSession.LocalId != 0)
 		{
-			if (_leftCreditsFinal && _synced && _serverFinalRound == 0
+			var journey = CompanionSession.JourneyId;
+			if (!string.IsNullOrEmpty(journey) && !_leftCreditsFinal && _serverFinalRound > 0 && !_finalResultReceived
+				&& Time.unscaledTime - _clientFinalOfferAt >= FinalOfferInterval)
+			{
+				// Still in Credits_Final. Keep the host's collection window open
+				// until this client can submit its final selection.
+				_clientFinalOfferAt = Time.unscaledTime;
+				TrySend(new JournalFinalOffer { JourneyId = journey });
+			}
+			else if (_leftCreditsFinal && _synced && _serverFinalRound == 0
+				&& !_finalResultReceived
 				&& LoadManager.GetCurrentScene() != OWScene.Credits_Final)
 			{
 				if (Time.unscaledTime - _clientLeftCreditsAt >= FinalOfferDelay
 					&& Time.unscaledTime - _clientFinalOfferAt >= FinalOfferInterval)
 				{
 					_clientFinalOfferAt = Time.unscaledTime;
-					TrySend(new JournalFinalOffer { JourneyId = CompanionSession.JourneyId });
+					TrySend(new JournalFinalOffer { JourneyId = journey });
 				}
 			}
 			TrySubmitFinal();
@@ -1666,7 +1803,7 @@ public partial class TravelJournalManager : MonoBehaviour, IAddComponentOnStart
 				if (string.IsNullOrEmpty(copy.AuthorName)) copy.AuthorName = DetectLocalName();
 				if (JournalWire.Normalize(copy, fromRemote: false, out _))
 				{
-					AddFinalCandidate(byId, copy);
+					JournalWire.AddFinalCandidate(byId, copy);
 				}
 			}
 		}
@@ -1692,7 +1829,7 @@ public partial class TravelJournalManager : MonoBehaviour, IAddComponentOnStart
 				copy.LocalOwner = false;
 				if (JournalWire.Normalize(copy, fromRemote: false, out _))
 				{
-					AddFinalCandidate(byId, copy);
+					JournalWire.AddFinalCandidate(byId, copy);
 				}
 			}
 		}
@@ -1735,22 +1872,7 @@ public partial class TravelJournalManager : MonoBehaviour, IAddComponentOnStart
 		_finalIncoming.Clear();
 		_finalDone.Clear();
 		_finalExpected.Clear();
-	}
-
-	private static void AddFinalCandidate(Dictionary<string, JournalEntry> byId, JournalEntry entry)
-	{
-		if (byId.TryGetValue(entry.Id, out var existing))
-		{
-			if (entry.Version > existing.Version)
-			{
-				byId[entry.Id] = entry;
-			}
-			return;
-		}
-		if (byId.Count < JournalLimits.MaxTotalEntries)
-		{
-			byId[entry.Id] = entry;
-		}
+		_finalIdOwners.Clear();
 	}
 
 	private static IEnumerable<JournalEntry> SortEntries(IEnumerable<JournalEntry> entries)
@@ -1767,9 +1889,10 @@ public partial class TravelJournalManager : MonoBehaviour, IAddComponentOnStart
 
 	private void ServerOnFinalOffer(NetworkConnectionToClient conn, JournalFinalOffer msg)
 	{
-		if (!ValidateServerMessage(conn, msg.JourneyId, out var senderId)
-			|| !_finalizationActive || Time.unscaledTime >= _finalDeadline || _finalDone.Contains(senderId)) return;
+		if (!ValidateServerMessage(conn, msg.JourneyId, out var senderId) || !_finalizationActive) return;
+		if (_finalDone.Contains(senderId)) return;
 		_finalExpected.Add(senderId);
+		TouchFinalization();
 		conn.Send(new JournalFinalRequest
 		{
 			JourneyId = CompanionSession.JourneyId,
@@ -1801,8 +1924,18 @@ public partial class TravelJournalManager : MonoBehaviour, IAddComponentOnStart
 			// Only content explicitly public in the final submission is kept.
 			return;
 		}
+		if (_relay.TryGetValue(entry.Id, out var relayed) && relayed != null && relayed.AuthorId != senderId)
+		{
+			return;
+		}
+		if (_finalIdOwners.TryGetValue(entry.Id, out var idOwner) && idOwner != senderId)
+		{
+			return;
+		}
 		entry.AuthorId = senderId;
 		entry.LocalOwner = false;
+		_finalIdOwners[entry.Id] = senderId;
+		TouchFinalization();
 		if (!_finalIncoming.TryGetValue(senderId, out var list))
 		{
 			if (_finalDone.Contains(senderId))
@@ -1832,13 +1965,15 @@ public partial class TravelJournalManager : MonoBehaviour, IAddComponentOnStart
 		{
 			return;
 		}
-		if (!_finalizationActive || msg.Round != _finalRound || !_finalExpected.Contains(senderId) || _finalDone.Contains(senderId))
+		if (!_finalizationActive || msg.Round != _finalRound || !_finalExpected.Contains(senderId))
 		{
 			return;
 		}
 		var count = _finalIncoming.TryGetValue(senderId, out var entries) ? entries.Count : 0;
 		if (msg.Count != count) return;
 		_finalDone.Add(senderId);
+		TouchFinalization();
+		conn.Send(new JournalFinalAck { JourneyId = msg.JourneyId, Round = msg.Round, Count = count });
 	}
 
 	private void ClientOnFinalRequest(JournalFinalRequest msg)
@@ -1863,12 +1998,17 @@ public partial class TravelJournalManager : MonoBehaviour, IAddComponentOnStart
 		{
 			return;
 		}
-		if (!CompanionSession.Enabled || !_sessionBound || !NetworkClient.active)
+		if (!CompanionSession.Enabled || !_sessionBound || !NetworkClient.active || _finalResultReceived)
 		{
 			return;
 		}
 		var localId = CompanionSession.LocalId;
 		if (localId == 0 || _serverFinalRound <= 0 || _submittedRound >= _serverFinalRound)
+		{
+			return;
+		}
+		if (_finalSubmitAttemptRound == _serverFinalRound
+			&& Time.unscaledTime - _lastFinalSubmitAt < FinalOfferInterval)
 		{
 			return;
 		}
@@ -1899,7 +2039,26 @@ public partial class TravelJournalManager : MonoBehaviour, IAddComponentOnStart
 		ok &= TrySend(new JournalFinalDone { JourneyId = journey, Round = round, Count = entries.Count });
 		if (ok)
 		{
-			_submittedRound = round;
+			// The host has only queued the data so far. Mark the round as submitted
+			// when its JournalFinalAck confirms that the entries were actually kept.
+			_finalSubmitAttemptRound = round;
+			_lastFinalSubmitAt = Time.unscaledTime;
+		}
+	}
+
+	private void ClientOnFinalAck(JournalFinalAck msg)
+	{
+		if (!_sessionBound || !JourneyMatches(msg.JourneyId))
+		{
+			return;
+		}
+		if (msg.Round <= 0 || msg.Round > _serverFinalRound || msg.Count < 0)
+		{
+			return;
+		}
+		if (msg.Round >= _submittedRound)
+		{
+			_submittedRound = msg.Round;
 		}
 	}
 
@@ -1926,11 +2085,6 @@ public partial class TravelJournalManager : MonoBehaviour, IAddComponentOnStart
 			_resultRound = msg.Round;
 			_incomingFinal.Clear();
 		}
-		if (entry.AuthorId != CompanionSession.LocalId
-			&& !CompanionSession.CanContact(CompanionSession.LocalId, entry.AuthorId))
-		{
-			return;
-		}
 		if (_incomingFinal.TryGetValue(entry.Id, out var existing))
 		{
 			if (entry.Version <= existing.Version)
@@ -1947,13 +2101,29 @@ public partial class TravelJournalManager : MonoBehaviour, IAddComponentOnStart
 
 	private void ClientOnFinalResultDone(JournalFinalResultDone msg)
 	{
-		if (!_sessionBound || !JourneyMatches(msg.JourneyId))
+		if (!_sessionBound || !JourneyMatches(msg.JourneyId) || msg.Round <= 0)
 		{
 			return;
 		}
-		if (msg.Round != _resultRound || msg.Count != _incomingFinal.Count)
+		if (msg.Round < _resultRound)
 		{
 			return;
+		}
+		if (msg.Round != _resultRound)
+		{
+			// A round with no public notes has no result entries before its done
+			// message, so the done message itself establishes the round.
+			_resultRound = msg.Round;
+			_incomingFinal.Clear();
+		}
+		_finalResultReceived = true;
+		if (msg.Round >= _submittedRound)
+		{
+			_submittedRound = msg.Round;
+		}
+		if (msg.Count != _incomingFinal.Count)
+		{
+			Debug.LogWarning($"[TravelJournal] Final result count mismatch: host {msg.Count}, received {_incomingFinal.Count}.");
 		}
 		_finalPublic.Clear();
 		_finalPublic.AddRange(SortEntries(_incomingFinal.Values)
@@ -1963,13 +2133,18 @@ public partial class TravelJournalManager : MonoBehaviour, IAddComponentOnStart
 		_memorialJourney = CompanionSession.JourneyId ?? "";
 		_memorialKey = _storeKey ?? TravelJournalStore.SanitizeKey(_memorialJourney);
 		_memorialDismissed = false;
-		_memorialShowing = false;
 		_memorialSavedPath = "";
 	}
 
 	#endregion
 
 	#region memorial hold
+
+	private bool IsAwaitingFinalResult => !NetworkServer.active && _sessionBound && NetworkClient.active
+		&& CompanionSession.Enabled && _leftCreditsFinal && !_finalResultReceived
+		&& !string.IsNullOrEmpty(CompanionSession.JourneyId);
+
+	private bool IsMemorialPending => _finalizationActive || IsAwaitingFinalResult;
 
 	public static bool HoldTitleScreenLoad(OWScene scene, LoadManager.FadeType fadeType, float fadeLength, bool pauseDuringFade)
 	{
@@ -1983,7 +2158,7 @@ public partial class TravelJournalManager : MonoBehaviour, IAddComponentOnStart
 		{
 			return false;
 		}
-		if (_finalPublic.Count == 0)
+		if (_finalPublic.Count == 0 && !_finalizationActive && !IsAwaitingFinalResult)
 		{
 			return false;
 		}
@@ -1996,8 +2171,9 @@ public partial class TravelJournalManager : MonoBehaviour, IAddComponentOnStart
 		_pendingFadeLength = fadeLength;
 		_pendingPauseDuringFade = pauseDuringFade;
 		_memorialShowing = true;
-		_memorialScroll = Vector2.zero;
+		ResetMemorialScroll();
 		CloseJournalInternal();
+		RefreshMemorialUI();
 		return true;
 	}
 

@@ -1,4 +1,4 @@
-﻿using HarmonyLib;
+using HarmonyLib;
 using Mirror;
 using OWML.Common;
 using OWML.ModHelper;
@@ -467,17 +467,6 @@ public class QSBCore : ModBehaviour
 		}
 	}
 
-	private void OnGUI()
-	{
-		if (!IsInMultiplayer) return;
-		QSBInflationTrigger.Current?.Draw();
-		if (!CompanionCode.Unlocked || !OWTime.IsPaused() || Companion.CompanionSession.FinaleActive) return;
-		var enabled = Companion.CompanionSession.Enabled;
-		var label = Companion.CompanionSession.Chinese ? "无剧透陪玩模式" : "Companion mode";
-		if (GUI.Button(new Rect(20, Screen.height - 72, 245, 42), label + (enabled ? "  ON" : "  OFF")))
-			Companion.CompanionSession.SetEnabled(!enabled);
-	}
-
 	private void Update()
 	{
 		if (_steamworksInitialized)
@@ -522,7 +511,12 @@ public class QSBCore : ModBehaviour
 			return false;
 		}
 
-		return !OWInput.IsInputMode(InputMode.Menu | InputMode.Map | InputMode.KeyboardInput);
+		if (OWInput.IsInputMode(InputMode.Menu | InputMode.Map | InputMode.KeyboardInput))
+		{
+			return false;
+		}
+
+		return CompanionShortcutGate.Allows(OWInput.GetInputMode(), QSBSpectateInput.IsSpectating);
 	}
 
 	private static void UpdateInvisibilityToggle()

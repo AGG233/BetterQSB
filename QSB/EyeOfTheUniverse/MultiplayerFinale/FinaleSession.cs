@@ -30,6 +30,8 @@ internal struct RecitalState : NetworkMessage
 
 public partial class QSBInflationTrigger
 {
+	private const float RoundStallSeconds = 180f;
+
 	private enum Phase { Idle, Jam, Tail, Choose, Guide, TakeSeat, Mode, Manual, Replay, Waiting, Return, Growing, Together }
 	private Phase _phase;
 	private static uint _nextRound;
@@ -44,6 +46,7 @@ public partial class QSBInflationTrigger
 	private bool _restore;
 	private float _nextArrival;
 	private bool _deferred;
+	private float _roundDeadline;
 	internal bool HideSphere => _phase < Phase.Growing && TriggerOwner._state == CosmicInflationController.State.Forming;
 	internal bool CapturesInput => _phase is Phase.Guide or Phase.TakeSeat or Phase.Mode or Phase.Manual
 		or Phase.Replay or Phase.Waiting or Phase.Return || _talking != null;
@@ -70,12 +73,23 @@ public partial class QSBInflationTrigger
 		if (_server == null || !_arrived.Contains(id)) return;
 		if (!request.Completed)
 		{
-			if (_travelers.Any(x => (int)x._signal.GetName() == request.Instrument)) _server.Select(request.Round, id);
+			// The instrument list is built from local scene objects. Selecting by a
+			// client-local index used to be rejected here without any response, which
+			// left the client waiting forever when the two scene views disagreed.
+			if (_server.Select(request.Round, id)) TouchRound();
 			return;
 		}
-		if (_travelers.Length == 0) _server.Select(request.Round, id);
-		if (_server.Finish(request.Round, id)) Publish();
+		// A client that auto-finishes without selecting, or whose select must be
+		// retried, is still a connected member and must be able to complete.
+		_server.Select(request.Round, id);
+		if (_server.Finish(request.Round, id))
+		{
+			TouchRound();
+			Publish();
+		}
 	}
+
+	private void TouchRound() => _roundDeadline = Time.time + RoundStallSeconds;
 
 	private void Publish()
 	{
@@ -189,10 +203,17 @@ public partial class QSBInflationTrigger
 			if (NetworkServer.active && _server == null && QSBPlayerManager.PlayerList.All(p => _arrived.Contains(p.PlayerId)))
 			{
 				_server = new Recital(++_nextRound, QSBPlayerManager.PlayerList.Select(p => p.PlayerId), _travelers.Length);
+				TouchRound();
 				Publish();
 			}
 			if (NetworkServer.active && !_restore && _server != null
 				&& _server.AllBack(QSBPlayerManager.PlayerList.Select(p => p.PlayerId))) Publish();
+			if (NetworkServer.active && !_restore && _server != null && Time.time >= _roundDeadline
+				&& _server.Abandon(_server.Round, QSBPlayerManager.PlayerList.Select(p => p.PlayerId)))
+			{
+				TouchRound();
+				Publish();
+			}
 			RefreshPeers();
 			if (_restore) Change(Phase.Return);
 		}

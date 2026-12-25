@@ -21,3 +21,7 @@ compile_case recital QSB/EyeOfTheUniverse/MultiplayerFinale/Recital.cs "$src/Rec
 compile_case radio QSB/HelmetRadio/RadioRoute.cs "$src/RadioTest.cs"
 compile_case storage /r:/usr/lib/mono/4.5/System.Web.Extensions.dll QSB/HelmetRadio/RadioHabituation.cs QSB/TravelJournal/{TravelJournalStore,TravelJournalData,JournalPublication}.cs "$src/StorageTest.cs"
 compile_case chord QSB/Inputs/CompanionCode.cs "$src/ChordTest.cs"
+compile_case shortcuts QSB/Inputs/CompanionShortcutGate.cs "$src/ShortcutTest.cs"
+compile_case keys QSB/Inputs/CompanionKeys.cs "$src/KeysTest.cs"
+compile_case voice /r:QSB/bin/Release/Concentus.dll QSB/HelmetRadio/{VoicePlayback,VoiceCodec,VoiceResampler}.cs "$src/VoicePlaybackTest.cs"
+compile_case ownership QSB/OwnershipSync/OwnershipRequestGate.cs "$src/OwnershipGateTest.cs"

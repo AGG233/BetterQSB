@@ -1,4 +1,4 @@
-﻿using Cysharp.Threading.Tasks;
+using Cysharp.Threading.Tasks;
 using MonoMod.Utils;
 using OWML.Common;
 using QSB.ConversationSync.Messages;
@@ -122,7 +122,7 @@ public static class QSBWorldSync
 		{
 			new RequestInitialStatesMessage().Send();
 			// Refresh player state after loading, even if an earlier request is in flight.
-			QSBMessageManager.Send(new RequestStateResyncMessage());
+			new RequestStateResyncMessage().ForceSend();
 		}
 	}
 

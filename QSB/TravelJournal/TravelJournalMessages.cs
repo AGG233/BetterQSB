@@ -41,6 +41,15 @@ public struct JournalFinalDone : NetworkMessage
 	public int Count;
 }
 
+// Host -> submitting client. The client only marks a round as submitted after
+// the host has actually stored its entries and accepted the matching done count.
+public struct JournalFinalAck : NetworkMessage
+{
+	public string JourneyId;
+	public int Round;
+	public int Count;
+}
+
 // Host -> companion client. These are only ever sent with conn.Send to a
 // connection whose identity is a companion; they are never broadcast.
 public struct JournalSnapshotEntry : NetworkMessage

@@ -2,6 +2,7 @@ using OWML.Utils;
 using QSB.Messaging;
 using QSB.OrbSync.Messages;
 using QSB.OrbSync.TransformSync;
+using QSB.OwnershipSync;
 using QSB.Player;
 using QSB.Utility;
 using QSB.Utility.LinkedWorldObject;
@@ -28,6 +29,10 @@ public class QSBOrb : LinkedWorldObject<NomaiInterfaceOrb, NomaiOrbTransformSync
 	public int DragSession { get; private set; }
 
 	private static int _nextDragSession;
+	private float _nextOwnershipRequestAt;
+
+	internal bool TryRequestOwnership(float now) =>
+		OwnershipRequestGate.TryReserve(ref _nextOwnershipRequestAt, now);
 
 	public override void SendInitialState(uint to)
 	{

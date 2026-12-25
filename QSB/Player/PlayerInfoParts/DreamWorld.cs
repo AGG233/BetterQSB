@@ -50,6 +50,9 @@ public partial class PlayerInfo
 		{
 			if (_dreamRetries >= 3)
 			{
+				// Never leave an unresolved sleeper marked as "camera is in the
+				// dream world": spectating and sun overrides trust that flag.
+				CameraInDreamWorld = _inDreamWorld;
 				return;
 			}
 

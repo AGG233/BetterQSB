@@ -31,6 +31,7 @@ public class RadioHabituation : MonoBehaviour, IAddComponentOnStart
 	public const int EventCount = 8;
 
 	private const string SaveFileName = "RadioHabituation.json";
+	private const string BackupFileName = "RadioHabituation.backup.json";
 	private const float RepeatGuardSeconds = 30f;
 
 	// Experience counts and the corresponding effect percentage. The first
@@ -260,25 +261,50 @@ public class RadioHabituation : MonoBehaviour, IAddComponentOnStart
 		}
 
 		_loaded = true;
+		_journeys = TryLoad(SaveFileName);
+		if (_journeys != null)
+		{
+			return;
+		}
+
+		_journeys = TryLoad(BackupFileName);
+		if (_journeys != null)
+		{
+			// The primary file was truncated or corrupt. Restore it from the
+			// last good copy instead of silently replacing it with empty data.
+			Save();
+			return;
+		}
+
+		_journeys = new Dictionary<string, int[]>();
+	}
+
+	private static Dictionary<string, int[]> TryLoad(string fileName)
+	{
 		try
 		{
-			_journeys = QSBCore.Helper.Storage.Load<Dictionary<string, int[]>>(SaveFileName);
+			return QSBCore.Helper.Storage.Load<Dictionary<string, int[]>>(fileName);
 		}
 		catch (Exception ex)
 		{
 			// A missing or old file must not stop the radio from working.
-			DebugLog.ToConsole($"Warning - Could not load radio habituation: {ex.Message}", MessageType.Warning);
-			_journeys = null;
-		}
-
-		if (_journeys == null)
-		{
-			_journeys = new Dictionary<string, int[]>();
+			DebugLog.ToConsole($"Warning - Could not load radio habituation {fileName}: {ex.Message}", MessageType.Warning);
+			return null;
 		}
 	}
 
 	private static void Save()
 	{
+		try
+		{
+			// Write the backup first: an interrupted primary write can then be
+			// recovered, while an interrupted backup write leaves the primary good.
+			QSBCore.Helper?.Storage?.Save(_journeys, BackupFileName);
+		}
+		catch (Exception ex)
+		{
+			DebugLog.ToConsole($"Warning - Could not save radio habituation backup: {ex.Message}", MessageType.Warning);
+		}
 		try
 		{
 			QSBCore.Helper?.Storage?.Save(_journeys, SaveFileName);

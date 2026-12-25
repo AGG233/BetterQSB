@@ -24,6 +24,7 @@ public class VoicePlayback : MonoBehaviour
 	private const int MaxIncomingFrames = 32;
 	private const int MaxConcealFrames = 8;
 	private const int PlaybackTargetSamples = 3 * FrameSamples; // 60 ms audio cushion on top of the 80 ms jitter delay
+	private const int PlcWaitSamples = FrameSamples;
 	private const float IdleTimeout = 0.12f;
 
 	internal uint Sender { get; private set; }
@@ -67,7 +68,7 @@ public class VoicePlayback : MonoBehaviour
 	private int _dspRate = 48000;
 	private float _rateScale = 1f;
 	private double _resampleStep = 1.0 / 3.0;
-	private float _resampleFrac;
+	private double _resampleFrac;
 	private float _resampleCur;
 	private float _resampleNext;
 	private bool _resampleHaveCur;
@@ -304,6 +305,14 @@ public class VoicePlayback : MonoBehaviour
 					continue;
 				}
 
+				// A later packet is already here, but the missing one may still be
+				// in flight. Keep waiting while decoded audio covers the gap; only
+				// conceal once the buffer is nearly empty.
+				if (BufferedSamples() > PlcWaitSamples)
+				{
+					break;
+				}
+
 				if (!WritePlcFrame())
 				{
 					break;
@@ -489,7 +498,7 @@ public class VoicePlayback : MonoBehaviour
 
 	private void ResetDspState()
 	{
-		_resampleFrac = 0f;
+		_resampleFrac = 0d;
 		_resampleCur = 0f;
 		_resampleNext = 0f;
 		_resampleHaveCur = false;
@@ -600,13 +609,24 @@ public class VoicePlayback : MonoBehaviour
 				}
 			}
 
-			var input = _resampleCur + (_resampleNext - _resampleCur) * _resampleFrac;
-			_resampleFrac += (float)step;
-			if (_resampleFrac >= 1f)
+			var input = _resampleCur + (_resampleNext - _resampleCur) * (float)_resampleFrac;
+			var consume = VoiceResampler.Advance(ref _resampleFrac, step);
+			for (var stepped = 0; stepped < consume; stepped++)
 			{
-				_resampleFrac -= 1f;
 				_resampleCur = _resampleNext;
+				_resampleHaveCur = true;
 				_resampleHaveNext = false;
+				if (stepped + 1 < consume)
+				{
+					if (TryReadRing(out _resampleNext))
+					{
+						_resampleHaveNext = true;
+					}
+					else
+					{
+						_resampleNext = 0f;
+					}
+				}
 			}
 
 			_gainCur += (targetGain - _gainCur) * _gainSmooth;

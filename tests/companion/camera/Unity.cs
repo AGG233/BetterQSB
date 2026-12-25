@@ -78,7 +78,7 @@ namespace QSB.ClientServerStateSync{public enum ClientState{Alive,DeadInSolarSys
 namespace QSB.Player.TransformSync{public class PlayerTransformSync{public static PlayerTransformSync LocalInstance;public PlayerInfo Player;}}
 namespace QSB.Player{
  public class Helmet{public Transform FakeHead,FakeHelmet;}
- public class PlayerInfo{public uint PlayerId;public bool IsLocalPlayer,IsReady=true,IsDead,CameraInDreamWorld;	internal bool IsDeadOrAwaitingRespawn => IsDead || State == ClientState.DeadInSolarSystem; public ClientState State;public string Name;public PlayerTransformSync TransformSync=new PlayerTransformSync();public GameObject Body=new GameObject(); public OWCamera Camera;public Helmet HelmetAnimator;}
+ public class PlayerInfo{public uint PlayerId;public bool IsLocalPlayer,IsReady=true,IsDead,IsInvisible,CameraInDreamWorld;	internal bool IsDeadOrAwaitingRespawn => IsDead || State == ClientState.DeadInSolarSystem; public ClientState State;public string Name;public PlayerTransformSync TransformSync=new PlayerTransformSync();public GameObject Body=new GameObject(); public OWCamera Camera;public Helmet HelmetAnimator;}
  public static class QSBPlayerManager{public static List<PlayerInfo> PlayerList=new List<PlayerInfo>();}
  public static class PlayerStatusHUD{public static void Notify(string msg){}}
 }

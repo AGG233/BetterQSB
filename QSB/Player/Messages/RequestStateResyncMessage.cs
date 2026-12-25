@@ -1,4 +1,4 @@
-﻿using OWML.Common;
+using OWML.Common;
 using QSB.API.Messages;
 using QSB.ClientServerStateSync;
 using QSB.ClientServerStateSync.Messages;
@@ -28,6 +28,15 @@ public class RequestStateResyncMessage : QSBMessage
 
 		_waitingForEvent = true;
 		QSBMessageManager.Send(this);
+	}
+
+	/// <summary>
+	/// explicit refresh that must not be swallowed by an earlier request's guard.
+	/// </summary>
+	public void ForceSend()
+	{
+		_waitingForEvent = false;
+		Send();
 	}
 
 	public override void OnReceiveLocal() => Delay.RunFramesLater(60, 

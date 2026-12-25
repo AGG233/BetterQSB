@@ -1,11 +1,14 @@
 ﻿using Mirror;
 using OWML.Common;
 using OWML.Utils;
+using QSB.Companion;
+using QSB.Inputs;
 using QSB.Localization;
 using QSB.Messaging;
 using QSB.Player.TransformSync;
 using QSB.SaveSync;
 using QSB.SaveSync.Messages;
+using QSB.UI;
 using QSB.Utility;
 using QSB.WorldSync;
 using Steamworks;
@@ -29,6 +32,7 @@ public class MenuManager : MonoBehaviour, IAddComponentOnStart
 	// Pause menu only
 	private GameObject QuitButton;
 	private SubmitAction DisconnectButton;
+	private SubmitAction CompanionModeButton;
 	private PopupMenu DisconnectPopup;
 
 	// title screen only
@@ -332,6 +336,10 @@ public class MenuManager : MonoBehaviour, IAddComponentOnStart
 		DisconnectPopup.OnPopupConfirm += Disconnect;
 
 		DisconnectButton = QSBCore.Helper.MenuHelper.PauseMenuManager.MakeMenuOpenButton(QSBLocalization.Current.PauseMenuDisconnect, DisconnectPopup, 0, false);
+		CompanionModeButton = QSBCore.Helper.MenuHelper.PauseMenuManager.MakeSimpleButton(GetCompanionModeLabel(), 1, false);
+		CompanionModeButton.OnSubmitAction += ToggleCompanionModeFromPause;
+		QSBCore.Helper.MenuHelper.PauseMenuManager.PauseMenuOpened -= RefreshCompanionModeButton;
+		QSBCore.Helper.MenuHelper.PauseMenuManager.PauseMenuOpened += RefreshCompanionModeButton;
 
 		QuitButton = FindObjectOfType<PauseMenuManager>()._exitToMainMenuAction.gameObject;
 
@@ -346,6 +354,8 @@ public class MenuManager : MonoBehaviour, IAddComponentOnStart
 			SetButtonActive(QuitButton, true);
 		}
 
+		RefreshCompanionModeButton();
+
 		var text = QSBCore.IsHost
 			? QSBLocalization.Current.PauseMenuStopHosting
 			: QSBLocalization.Current.PauseMenuDisconnect;
@@ -358,6 +368,7 @@ public class MenuManager : MonoBehaviour, IAddComponentOnStart
 
 		var langController = QSBWorldSync.GetUnityObject<PauseMenuManager>().transform.GetChild(0).GetComponent<FontAndLanguageController>();
 		langController.AddTextElement(DisconnectButton.transform.GetChild(0).GetChild(1).GetComponent<Text>());
+		langController.AddTextElement(CompanionModeButton.transform.GetChild(0).GetChild(1).GetComponent<Text>());
 		langController.AddTextElement(DisconnectPopup._labelText, false);
 		langController.AddTextElement(DisconnectPopup._confirmButton._buttonText, false);
 		langController.AddTextElement(DisconnectPopup._cancelButton._buttonText, false);
@@ -366,6 +377,46 @@ public class MenuManager : MonoBehaviour, IAddComponentOnStart
 		langController.AddTextElement(TwoButtonInfoPopup._labelText, false);
 		langController.AddTextElement(TwoButtonInfoPopup._confirmButton._buttonText, false);
 		langController.AddTextElement(TwoButtonInfoPopup._cancelButton._buttonText, false);
+	}
+
+	private static string GetCompanionModeLabel()
+	{
+		var enabled = CompanionSession.Enabled;
+		if (CompanionSession.Chinese)
+		{
+			return enabled ? "无剧透陪玩模式：开启" : "无剧透陪玩模式：关闭";
+		}
+		return enabled ? "COMPANION MODE: ON" : "COMPANION MODE: OFF";
+	}
+
+	public void RefreshCompanionModeButton()
+	{
+		if (CompanionModeButton == null)
+		{
+			return;
+		}
+
+		var show = QSBCore.IsInMultiplayer && CompanionCode.Unlocked && !CompanionSession.FinaleActive;
+		SetButtonActive(CompanionModeButton, show);
+		if (show)
+		{
+			QSBCore.Helper.MenuHelper.PauseMenuManager.SetButtonText(CompanionModeButton, GetCompanionModeLabel());
+			var label = CompanionModeButton.transform.GetChild(0).GetChild(1).GetComponent<Text>();
+			OWUIFactory.RefreshTextFont(label);
+		}
+
+		var pauseMenu = Locator.GetSceneMenuManager()?.pauseMenu?._pauseMenu;
+		if (pauseMenu != null && pauseMenu.GetMenuOptions() is { Length: > 0 } options)
+		{
+			Menu.SetVerticalNavigation(pauseMenu, options);
+		}
+	}
+
+	private void ToggleCompanionModeFromPause()
+	{
+		CompanionSession.SetEnabled(!CompanionSession.Enabled);
+		OWUITheme.PlayToggle();
+		RefreshCompanionModeButton();
 	}
 
 	private void MakeTitleMenus()
@@ -597,7 +648,14 @@ public class MenuManager : MonoBehaviour, IAddComponentOnStart
 			OpenInfoPopup(string.Format(QSBLocalization.Current.ClientDisconnectWithError, reason), QSBLocalization.Current.OK);
 		}
 
-		SetButtonActive(DisconnectButton, false);
+		if (DisconnectButton)
+		{
+			SetButtonActive(DisconnectButton, false);
+		}
+		if (CompanionModeButton)
+		{
+			SetButtonActive(CompanionModeButton, false);
+		}
 		SetButtonActive(ConnectButton, true);
 		SetButtonActive(QuitButton, true);
 		SetButtonActive(HostButton, true);

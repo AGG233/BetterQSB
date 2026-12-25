@@ -55,7 +55,10 @@ public class OrbPatches : QSBPatch
 				// in the meantime keeps moving it. ask for ownership and retry next frame.
 				if (!qsbOrb.NetworkBehaviour.isOwned)
 				{
-					qsbOrb.NetworkBehaviour.netIdentity.UpdateOwnerQueue(OwnerQueueAction.Force);
+					if (qsbOrb.TryRequestOwnership(Time.unscaledTime))
+					{
+						qsbOrb.NetworkBehaviour.netIdentity.UpdateOwnerQueue(OwnerQueueAction.Force);
+					}
 					__result = false;
 					return false;
 				}

@@ -27,5 +27,13 @@ class RecitalTest
 			Check(r.AllBack(ids), "all back");
 			Check(r.AllBack(ids.Concat(new uint[] {999})), "pending rejected join cannot block finale");
 		}
+		var stalled = new Recital(9, new uint[] { 1, 2, 3 }, 5);
+		Check(!stalled.Abandon(8, new uint[] { 1, 2, 3 }), "stale abandon rejected");
+		Check(stalled.Select(9, 1) && stalled.Abandon(9, new uint[] { 1, 2, 3 }), "timeout releases stalled members");
+		Check(stalled.AllBack(new uint[] { 1, 2, 3 }) && stalled.Finished.Contains(1), "abandoned rounds restore everyone");
+		Check(!stalled.Abandon(9, new uint[] { 1, 2, 3 }) && !stalled.Finish(9, 3), "abandon is idempotent");
+		var partial = new Recital(10, new uint[] { 1, 2, 3 }, 5);
+		Check(partial.Abandon(10, new uint[] { 1, 2 }) && !partial.Finished.Contains(3), "disconnected member is not marked finished");
+		Check(partial.AllBack(new uint[] { 1, 2 }), "disconnect barrier waits only for connected members");
 	}
 }

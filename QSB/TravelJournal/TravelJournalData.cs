@@ -231,4 +231,57 @@ public static class JournalWire
 		}
 		return builder.ToString();
 	}
+
+	/// <summary>
+	/// merges one author's final entry into the memorial. An id belongs to the
+	/// first author that publishes it; another author can never replace it, no
+	/// matter which version number the forged copy carries.
+	/// </summary>
+	public static bool AddFinalCandidate(Dictionary<string, JournalEntry> byId, JournalEntry entry)
+	{
+		if (byId == null || entry == null || string.IsNullOrEmpty(entry.Id))
+		{
+			return false;
+		}
+		if (byId.TryGetValue(entry.Id, out var existing))
+		{
+			if (existing != null && existing.AuthorId != entry.AuthorId)
+			{
+				return false;
+			}
+			if (existing != null && entry.Version <= existing.Version)
+			{
+				return false;
+			}
+			byId[entry.Id] = entry;
+			return true;
+		}
+		if (byId.Count >= JournalLimits.MaxTotalEntries)
+		{
+			return false;
+		}
+		byId[entry.Id] = entry;
+		return true;
+	}
+
+	/// <summary>
+	/// live shares only; tombstones stay in the relay for their id ownership
+	/// record but must not consume the author's sharing quota.
+	/// </summary>
+	public static int CountLiveShares(IEnumerable<JournalEntry> entries, uint authorId)
+	{
+		var count = 0;
+		if (entries == null)
+		{
+			return 0;
+		}
+		foreach (var entry in entries)
+		{
+			if (entry != null && entry.AuthorId == authorId && !entry.Deleted)
+			{
+				count++;
+			}
+		}
+		return count;
+	}
 }

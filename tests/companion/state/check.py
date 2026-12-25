@@ -17,6 +17,7 @@ using QSB.Utility;
 using QSB.PlayerBodySetup.Remote;
 namespace QSB.Player.Messages { public class RequestStateResyncMessage{public uint To;} }
 namespace QSB.Messaging{public static class QSBMessageManager{public static int Requests; public static void Send(object o)=>Requests++;}}
+public class EndLoopMessage { public static int Sent; public void Send()=>Sent++; }
 namespace QSB.Utility { public static class Delay {
  static List<(Func<bool> f, Action a)> pending=new();
  public static void RunFramesLater(int n,Action a){pending.Add((()=>true,a));}
@@ -25,7 +26,7 @@ namespace QSB.Utility { public static class Delay {
 }}
 namespace QSB.EchoesOfTheEye.DreamLantern.WorldObjects { public class QSBDreamLanternItem{public Lamp AttachedObject=new();public int id;}}
 public class DreamLanternController{} public class Lamp {public DreamLanternController GetLanternController()=>new();}
-namespace QSB.EchoesOfTheEye.DreamWorld.Messages {public struct DreamSleepPose{} public static class DreamWorldFakePlayer{public static bool active; public static bool validPose=true;public static bool Restore(PlayerInfo p,DreamSleepPose pose)=>active=validPose;public static void Destroy(PlayerInfo p)=>active=false;}}
+namespace QSB.EchoesOfTheEye.DreamWorld.Messages {public struct DreamSleepPose{} public static class DreamWorldFakePlayer{public static bool active; public static bool validPose=true;public static bool Restore(PlayerInfo p,DreamSleepPose pose)=>active=validPose;public static void Destroy(PlayerInfo p)=>active=false;public static void SetInvisible(PlayerInfo p,bool v){}}}
 namespace QSB.EchoesOfTheEye.Ghosts.WorldObjects{public class QSBGhostBrain{public QSBGhostData _data=new();public void OnEnterDreamWorld(PlayerInfo p){}public void OnExitDreamWorld(PlayerInfo p){}public QSBGhostBrain GetEffects()=>this;public void OnSectorOccupantsUpdated(){}}}
 namespace QSB.PlayerBodySetup.Remote{public class DreamWorldSpawnAnimator{public const float DREAMWORLD_SPAWN_TIME=1;public void StartSpawnEffect(){}}}
 namespace QSB.WorldSync{public static class QSBWorldSync{
@@ -42,13 +43,19 @@ public class QSBCore{public static bool IsHost=true;}
 public static class QSBPlayerManager{public static List<PlayerInfo> PlayerList=new();public static PlayerInfo LocalPlayer;}
 namespace QSB.Player{
  public partial class PlayerInfo{
- public bool IsLocalPlayer,IsDead,IsInvisible,Visible=true;
+ public bool IsLocalPlayer,IsDead,Visible=true,FlashlightActive;
+ private bool _legacyInvisible;
+ internal bool ManualInvisible{get;private set;}
+ internal bool SignalLost{get;private set;}
+ public bool IsInvisible{get=>ManualInvisible||SignalLost||_legacyInvisible;set=>_legacyInvisible=value;}
  public uint PlayerId=7;public object TransformSync=new(),Body=new();
  public DreamWorldSpawnAnimator DreamWorldSpawnAnimator;
  public ClientState State;public bool IsDeadOrAwaitingRespawn=>IsDead||State==ClientState.DeadInSolarSystem;
  public void SetVisible(bool v,float s=0)=>Visible=v;
  public void Die(){IsDead=true;}
  private void RefreshVisibility(int s){}
+ private void HideMinimapMarker(){} private void HidePersonalLights(){} private void RestorePersonalLights(){} private void ApplyInvisibility(){}
+"""+chunk('Player/PlayerInfo','public void SetInvisible','internal void ApplyInvisibility')+"""
 """+chunk('Player/PlayerInfo','private int _remoteStateRevision','public void Die()')+chunk('Player/PlayerInfo','public void Revive()','// internal for Request')+"""
 }}
 public class GhostLocationData{public int distance;}
@@ -125,6 +132,10 @@ public class Test{
  p.RestoreRemoteDream(3,default,false);p.SyncRemoteState(ClientState.DeadInSolarSystem);
  QSBSceneManager.SceneRevision++;QSBWorldSync.AllObjectsReady=true;Delay.Flush();
  Check(!p.InDreamWorld&&!p.IsDead&&q.Count==0,"new scene invalidates uninitialized player callbacks");
+ var stuck=new PlayerInfo();list.Add(stuck);QSBWorldSync.AllObjectsReady=true;
+ for(var n=0;n<4;n++){stuck.RestoreRemoteDream(-1,default,false);Delay.Flush();}
+ Check(!stuck.CameraInDreamWorld&&!stuck.InDreamWorld,"exhausted dream restore clears camera hint");
+ list.Remove(stuck);
  p.SyncRemoteState(ClientState.AliveInSolarSystem);
  var me=new PlayerInfo{IsDead=true,IsLocalPlayer=true};list.Add(me);QSBPlayerManager.LocalPlayer=me;
  var t=new Test();
@@ -164,6 +175,12 @@ public class Test{
  brain.FixedUpdate_ThreatAwareness();brain.OnExitDreamWorld(p);Time.time=10f;brain.FixedUpdate_ThreatAwareness();
  Check(brain.events==1&&!brain._intruderConfirmPending,"remaining player confirmation fires once after unrelated exit");
  me.InDreamWorld=false;brain.OnExitDreamWorld(me);Check(!brain.enabled&&brain.Select()==null,"last exit disables ghost");
+ q.Clear();p.IsDead=true;me.IsDead=true;p.State=ClientState.DeadInSolarSystem;
+ EndLoopMessage.Sent=0;RespawnManager.Instance.SyncDeadPlayer(p);
+ Check(EndLoopMessage.Sent==1&&q.Contains(p),"syncing last dead player triggers loop end");
+ var flash=new PlayerInfo{FlashlightActive=true};flash.SetSignalLost(true);
+ Check(flash.IsInvisible&&flash.FlashlightActive,"signal loss does not clear flashlight state");
+ flash.SetSignalLost(false);Check(!flash.IsInvisible&&flash.FlashlightActive,"signal restore keeps flashlight state");
 
  }}
 """

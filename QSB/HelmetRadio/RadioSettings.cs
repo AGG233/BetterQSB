@@ -1,17 +1,20 @@
 using QSB.Companion;
 using QSB.Inputs;
 using QSB.Player;
+using QSB.UI;
 using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Text;
 using UnityEngine;
 using UnityEngine.InputSystem;
+using UnityEngine.UI;
 
 namespace QSB.HelmetRadio;
 
 /// <summary>
-/// Local-only radio preferences (never synchronized) and the bilingual settings panel.
+/// Local-only radio preferences (never synchronized) and the Outer Wilds-styled
+/// uGUI settings modal & compact comms status HUD.
 /// </summary>
 public static class RadioSettings
 {
@@ -26,8 +29,8 @@ public static class RadioSettings
 	private const string KeyThreshold = "QSB.HelmetRadio.Threshold";
 	private const string KeyMuted = "QSB.HelmetRadio.Muted";
 	private const string KeyMutedNames = "QSB.HelmetRadio.MutedNames";
-
 	private const string KeyPushOnly = "QSB.HelmetRadio.PushOnly";
+
 	public static bool PushOnly { get; private set; }
 	public static void ClearPlayerMutes() => _mutedPlayers.Clear();
 	private static bool _loaded;
@@ -39,18 +42,71 @@ public static class RadioSettings
 	private static bool _muted;
 	private static readonly HashSet<uint> _mutedPlayers = new();
 	private static readonly HashSet<string> _mutedNames = new(StringComparer.OrdinalIgnoreCase);
-	private static Vector2 _playerScroll;
 
-	private static GUIStyle _title;
-	private static GUIStyle _label;
-	private static GUIStyle _small;
-	private static GUIStyle _value;
-	private static GUIStyle _button;
-	private static GUIStyle _buttonActive;
-	private static GUIStyle _hud;
-	private static GUIStyle _hudSmall;
-	private static bool _stylesChinese;
-	private static Font _stylesFont;
+	// Compact HUD card
+	private static GameObject _hudCard;
+	private static Image _hudAccentBar;
+	private static Image _hudBorder;
+	private static Text _hudStatusText;
+	private static OWUIKeyBadge _hudMicBadge;
+	private static Text _hudMicLabel;
+	private static OWUIKeyBadge _hudSettingsBadge;
+	private static Text _hudSettingsLabel;
+	private static GameObject _hudPrivateGroup;
+	private static OWUIKeyBadge _hudPrivateBadge;
+	private static Text _hudPrivateLabel;
+
+	// Modal Settings Panel
+	private static GameObject _panelCanvas;
+	private static GameObject _fallbackEventSystem;
+	private static Text _panelTitle;
+	private static Text _deviceHeaderLabel;
+	private static OWUIButtonRefs _prevDeviceBtn;
+	private static OWUIButtonRefs _nextDeviceBtn;
+	private static Text _deviceValueText;
+	private static Text _noDeviceNotice;
+
+	private static Text _volumeLabel;
+	private static Slider _volumeSlider;
+	private static Text _volumeValueText;
+
+	private static Text _gainLabel;
+	private static Slider _gainSlider;
+	private static Text _gainValueText;
+
+	private static Text _thresholdLabel;
+	private static Slider _thresholdSlider;
+	private static Text _thresholdValueText;
+	private static Text _thresholdHint;
+
+	private static OWUIButtonRefs _muteBtn;
+	private static OWUIButtonRefs _modeBtn;
+
+	private static Text _micTestLabel;
+	private static Text _micTestDbText;
+	private static Text _micTestMutedText;
+	private static RectTransform _micLevelFill;
+	private static Image _micLevelFillImage;
+	private static RectTransform _micGateMarker;
+	private static Text _micTestHint;
+
+	private static Text _playerMuteHeader;
+	private static Text _noPlayersLabel;
+	private static OWUIScrollViewRefs _playerScroll;
+	private static readonly List<PlayerMuteRow> _playerRows = new();
+	private static string _lastPlayerSignature;
+
+	private static OWUIButtonRefs _closeBtn;
+	private static OWUIButtonRefs _defaultsBtn;
+	private static bool _syncingUi;
+
+	private sealed class PlayerMuteRow
+	{
+		public GameObject Root;
+		public Text NameText;
+		public OWUIButtonRefs Button;
+		public uint PlayerId;
+	}
 
 	public static string DeviceName { get { EnsureLoaded(); return _deviceName; } }
 	public static float Volume { get { EnsureLoaded(); return _volume; } }
@@ -216,6 +272,7 @@ public static class RadioSettings
 		PlayerPrefs.DeleteKey("QSB.HelmetRadio.MutedPlayers");
 		SaveMutedNames();
 		Save();
+		OWUITheme.PlayReset();
 	}
 
 	public static void Save()
@@ -251,226 +308,324 @@ public static class RadioSettings
 
 	private static string KeyName(Key key) => key.ToString();
 
-	private static void EnsureStyles()
+	#region HUD Card
+
+	public static void HideHud()
 	{
-		EnsureLoaded();
-		var chinese = CompanionSession.Chinese;
-		var font = chinese ? TextTranslation.GetFont(true) : null;
-		if (_title != null && _stylesChinese == chinese && _stylesFont == font)
+		if (_hudCard != null)
+		{
+			_hudCard.SetActive(false);
+		}
+	}
+
+	public static void TickHud()
+	{
+		if (!HelmetRadioManager.RadioAvailable || HelmetRadioManager.MenuOpen || CompanionSession.BlockShortcuts
+			|| !GUIMode.AreScreenPromptsVisible()
+			|| OWTime.IsPaused()
+			|| OWInput.IsInputMode(InputMode.None | InputMode.Menu | InputMode.Map
+				| InputMode.KeyboardInput | InputMode.Dialogue | InputMode.ShipComputer | InputMode.Rebinding))
+		{
+			HideHud();
+			return;
+		}
+
+		EnsureHudBuilt();
+		_hudCard.SetActive(true);
+
+		var privateChannel = HelmetRadioManager.PrivateChannel;
+		var transmitting = HelmetRadioManager.Transmitting;
+		var status = T("RADIO", "无线电") + " · " + (privateChannel ? T("PRIVATE", "私有频道") : T("PUBLIC", "公共频道"));
+		if (Muted)
+		{
+			status += " · " + T("MUTED", "已静音");
+		}
+		if (transmitting)
+		{
+			status += " · " + T("TX", "发射中");
+		}
+
+		Color accent;
+		if (transmitting && !Muted)
+		{
+			accent = OWUITheme.LiveGreen;
+		}
+		else if (Muted)
+		{
+			accent = OWUITheme.AlertRed;
+		}
+		else if (privateChannel)
+		{
+			accent = OWUITheme.PrivateMagenta;
+		}
+		else
+		{
+			accent = OWUITheme.SignalCyan;
+		}
+
+		_hudAccentBar.color = accent;
+		_hudBorder.color = new Color(accent.r, accent.g, accent.b, 0.55f);
+		_hudStatusText.color = accent;
+		_hudStatusText.text = status;
+		OWUIFactory.RefreshTextFont(_hudStatusText);
+
+		_hudMicBadge.SetKey(CompanionKeys.Get(Key.F8));
+		_hudMicLabel.text = T("mic", "麦克风");
+		OWUIFactory.RefreshTextFont(_hudMicLabel);
+
+		_hudSettingsBadge.SetKey(CompanionKeys.Get(Key.F9));
+		_hudSettingsLabel.text = T("settings", "设置");
+		OWUIFactory.RefreshTextFont(_hudSettingsLabel);
+
+		var showPrivate = CompanionSession.Enabled;
+		_hudPrivateGroup.SetActive(showPrivate);
+		if (showPrivate)
+		{
+			_hudPrivateBadge.SetKey(CompanionKeys.Get(Key.LeftAlt));
+			_hudPrivateLabel.text = T("private", "私有");
+			OWUIFactory.RefreshTextFont(_hudPrivateLabel);
+		}
+	}
+
+	private static void EnsureHudBuilt()
+	{
+		if (_hudCard != null)
 		{
 			return;
 		}
 
-		_stylesChinese = chinese;
-		_stylesFont = font;
+		var rect = OWUIFactory.CreateFramedPanel(
+			CommsHudHost.TopLeftColumn,
+			"RadioStatusCard",
+			OWUITheme.HudBackground,
+			OWUITheme.BorderNormal,
+			false,
+			out _,
+			out _hudBorder);
+		rect.transform.SetAsFirstSibling();
 
-		_title = new GUIStyle(GUI.skin.label)
-		{
-			font = font,
-			fontSize = 20,
-			fontStyle = FontStyle.Bold,
-			richText = false,
-			wordWrap = false
-		};
-		_title.normal.textColor = new Color(0.86f, 0.94f, 1f, 1f);
+		var hlg = rect.gameObject.AddComponent<HorizontalLayoutGroup>();
+		hlg.padding = new RectOffset(0, 14, 0, 0);
+		hlg.spacing = 10f;
+		hlg.childAlignment = TextAnchor.MiddleLeft;
+		hlg.childControlWidth = true;
+		hlg.childControlHeight = true;
+		hlg.childForceExpandWidth = false;
+		hlg.childForceExpandHeight = true;
 
-		_label = new GUIStyle(GUI.skin.label)
-		{
-			font = font,
-			fontSize = 15,
-			richText = false,
-			wordWrap = false,
-			alignment = TextAnchor.MiddleLeft
-		};
-		_label.normal.textColor = Color.white;
+		var fitter = rect.gameObject.AddComponent<ContentSizeFitter>();
+		fitter.horizontalFit = ContentSizeFitter.FitMode.PreferredSize;
+		fitter.verticalFit = ContentSizeFitter.FitMode.PreferredSize;
 
-		_small = new GUIStyle(_label)
-		{
-			fontSize = 12
-		};
-		_small.normal.textColor = new Color(0.68f, 0.76f, 0.82f, 1f);
+		var barRect = OWUIFactory.CreateRect("AccentBar", rect);
+		var barLayout = barRect.gameObject.AddComponent<LayoutElement>();
+		barLayout.preferredWidth = 4f;
+		barLayout.minWidth = 4f;
+		_hudAccentBar = barRect.gameObject.AddComponent<Image>();
+		_hudAccentBar.sprite = OWUIKeyIcons.SolidSprite;
+		_hudAccentBar.raycastTarget = false;
 
-		_value = new GUIStyle(_label)
-		{
-			alignment = TextAnchor.MiddleRight
-		};
+		var col = OWUIFactory.CreateRect("Content", rect);
+		var vlg = col.gameObject.AddComponent<VerticalLayoutGroup>();
+		vlg.padding = new RectOffset(0, 0, 8, 8);
+		vlg.spacing = 5f;
+		vlg.childAlignment = TextAnchor.UpperLeft;
+		vlg.childControlWidth = true;
+		vlg.childControlHeight = true;
+		vlg.childForceExpandWidth = false;
+		vlg.childForceExpandHeight = false;
 
-		_button = new GUIStyle(GUI.skin.button)
-		{
-			font = font,
-			fontSize = 14,
-			richText = false,
-			wordWrap = false
-		};
+		_hudStatusText = OWUIFactory.CreateText(col, "Status", "", 19, OWUITheme.SignalCyan, TextAnchor.MiddleLeft, FontStyle.Bold);
 
-		_buttonActive = new GUIStyle(_button)
-		{
-			fontStyle = FontStyle.Bold
-		};
-		_buttonActive.normal.textColor = new Color(1f, 0.78f, 0.35f, 1f);
-		_buttonActive.hover.textColor = new Color(1f, 0.86f, 0.48f, 1f);
+		var hintsRow = OWUIFactory.CreateRect("Hints", col);
+		var hintsHlg = hintsRow.gameObject.AddComponent<HorizontalLayoutGroup>();
+		hintsHlg.spacing = 6f;
+		hintsHlg.childAlignment = TextAnchor.MiddleLeft;
+		hintsHlg.childControlWidth = true;
+		hintsHlg.childControlHeight = true;
+		hintsHlg.childForceExpandWidth = false;
+		hintsHlg.childForceExpandHeight = false;
 
-		_hud = new GUIStyle(_label)
-		{
-			fontSize = 14,
-			fontStyle = FontStyle.Bold
-		};
-		_hud.normal.textColor = new Color(0.82f, 0.95f, 1f, 0.95f);
+		_hudMicBadge = OWUIFactory.CreateKeyBadge(hintsRow, Key.F8, 20f);
+		_hudMicLabel = OWUIFactory.CreateText(hintsRow, "MicLabel", "", 16, OWUITheme.MutedText);
 
-		_hudSmall = new GUIStyle(_label)
-		{
-			fontSize = 12
-		};
-		_hudSmall.normal.textColor = new Color(0.8f, 0.86f, 0.9f, 0.85f);
+		AddHudSpacer(hintsRow);
+		_hudSettingsBadge = OWUIFactory.CreateKeyBadge(hintsRow, Key.F9, 20f);
+		_hudSettingsLabel = OWUIFactory.CreateText(hintsRow, "SettingsLabel", "", 16, OWUITheme.MutedText);
+
+		_hudPrivateGroup = OWUIFactory.CreateRect("PrivateHint", hintsRow).gameObject;
+		var privHlg = _hudPrivateGroup.AddComponent<HorizontalLayoutGroup>();
+		privHlg.spacing = 6f;
+		privHlg.childAlignment = TextAnchor.MiddleLeft;
+		privHlg.childControlWidth = true;
+		privHlg.childControlHeight = true;
+		privHlg.childForceExpandWidth = false;
+		privHlg.childForceExpandHeight = false;
+
+		AddHudSpacer(_hudPrivateGroup.transform);
+		_hudPrivateBadge = OWUIFactory.CreateKeyBadge(_hudPrivateGroup.transform, Key.LeftAlt, 20f);
+		_hudPrivateLabel = OWUIFactory.CreateText(_hudPrivateGroup.transform, "PrivateLabel", "", 16, OWUITheme.MutedText);
+
+		_hudCard = rect.gameObject;
 	}
 
-	/// <summary>Settings panel drawn from <see cref="HelmetRadioManager.OnGUI"/> while MenuOpen.</summary>
-	public static void DrawPanel()
+	private static void AddHudSpacer(Transform parent)
 	{
-		EnsureStyles();
-		var width = Mathf.Min(640f, Screen.width - 32f);
-		var height = Mathf.Min(560f, Screen.height - 32f);
-		var panel = new Rect((Screen.width - width) * 0.5f, (Screen.height - height) * 0.5f, width, height);
+		var sp = OWUIFactory.CreateRect("Spacer", parent);
+		var le = sp.gameObject.AddComponent<LayoutElement>();
+		le.preferredWidth = 6f;
+	}
 
-		var oldColor = GUI.color;
-		GUI.color = new Color(0.02f, 0.04f, 0.06f, 0.94f);
-		GUI.DrawTexture(panel, Texture2D.whiteTexture);
-		GUI.color = new Color(0.48f, 0.64f, 0.76f, 1f);
-		GUI.DrawTexture(new Rect(panel.x, panel.y, width, 2f), Texture2D.whiteTexture);
-		GUI.DrawTexture(new Rect(panel.x, panel.yMax - 2f, width, 2f), Texture2D.whiteTexture);
-		GUI.DrawTexture(new Rect(panel.x, panel.y, 2f, height), Texture2D.whiteTexture);
-		GUI.DrawTexture(new Rect(panel.xMax - 2f, panel.y, 2f, height), Texture2D.whiteTexture);
-		GUI.color = oldColor;
+	#endregion
 
-		GUILayout.BeginArea(new Rect(panel.x + 18f, panel.y + 12f, width - 36f, height - 24f));
-		GUILayout.Label(T("HELMET RADIO", "头盔无线电"), _title);
-		GUILayout.Space(4f);
+	#region Settings Panel
 
-		DrawDeviceRow();
-		DrawVolumeRow();
-		DrawGainRow();
-		DrawThresholdRow();
-		GUILayout.Label(T("0 = automatic sensitivity (noise floor tracked while not speaking)", "0 = 自动灵敏度（不说话时跟踪环境噪声）"), _small);
-		GUILayout.Space(4f);
-
-		if (GUILayout.Button(Muted
-			? T($"Microphone: MUTED  ({KeyName(CompanionKeys.Get(Key.F8))})", $"麦克风：已静音  ({KeyName(CompanionKeys.Get(Key.F8))})")
-			: T($"Microphone: live  ({KeyName(CompanionKeys.Get(Key.F8))} to mute)", $"麦克风：开启  ({KeyName(CompanionKeys.Get(Key.F8))} 静音)"),
-			Muted ? _buttonActive : _button, GUILayout.Height(28f)))
+	public static void ShowPanel()
+	{
+		EnsureLoaded();
+		EnsurePanelBuilt();
+		if (_fallbackEventSystem == null)
 		{
-			ToggleMuted();
+			_fallbackEventSystem = OWUIFactory.EnsureFallbackEventSystemIfMissing();
 		}
+		_lastPlayerSignature = null;
+		_panelCanvas.SetActive(true);
+		TickPanel();
+		OWUIFactory.SelectFirst(_prevDeviceBtn?.Button);
+	}
 
-		GUILayout.Space(2f);
-		if (GUILayout.Button(PushOnly ? T("Push to talk", "按键发言") : T("Voice activation", "自动语音检测"), _button))
-		{
-			PushOnly = !PushOnly;
-			PlayerPrefs.SetInt(KeyPushOnly, PushOnly ? 1 : 0);
-			Save();
-		}
-		DrawMicTest();
-		GUILayout.Space(4f);
-		DrawPlayerMutes();
-		GUILayout.FlexibleSpace();
-
-		GUILayout.BeginHorizontal();
-		if (GUILayout.Button(T($"Save & close  [{KeyName(CompanionKeys.Get(Key.F9))} / Esc]",
-			$"保存并关闭  [{KeyName(CompanionKeys.Get(Key.F9))} / Esc]"), _button, GUILayout.Height(34f), GUILayout.ExpandWidth(true)))
-		{
-			HelmetRadioManager.CloseSettings();
-		}
-
-		if (GUILayout.Button(T("Defaults", "恢复默认"), _button, GUILayout.Height(34f), GUILayout.Width(110f)))
-		{
-			ResetDefaults();
-		}
-		GUILayout.EndHorizontal();
-		GUILayout.EndArea();
-
-		if (_dirty && Event.current.type == EventType.MouseUp)
+	public static void HidePanel()
+	{
+		if (_dirty)
 		{
 			Save();
 		}
+		if (_panelCanvas != null)
+		{
+			_panelCanvas.SetActive(false);
+		}
+		if (_fallbackEventSystem != null)
+		{
+			UnityEngine.Object.Destroy(_fallbackEventSystem);
+			_fallbackEventSystem = null;
+		}
 	}
 
-	private static void DrawDeviceRow()
+	public static void DestroyUI()
 	{
-		GUILayout.BeginHorizontal();
-		GUILayout.Label(T("Input device", "输入设备"), _label, GUILayout.Width(150f));
-		if (GUILayout.Button("<", _button, GUILayout.Width(34f)))
+		HideHud();
+		if (_hudCard != null)
 		{
-			CycleDevice(-1);
+			UnityEngine.Object.Destroy(_hudCard);
+			_hudCard = null;
+		}
+		if (_panelCanvas != null)
+		{
+			UnityEngine.Object.Destroy(_panelCanvas);
+			_panelCanvas = null;
+		}
+		if (_fallbackEventSystem != null)
+		{
+			UnityEngine.Object.Destroy(_fallbackEventSystem);
+			_fallbackEventSystem = null;
+		}
+		_playerRows.Clear();
+		_lastPlayerSignature = null;
+	}
+
+	public static void TickPanel()
+	{
+		if (_panelCanvas == null || !_panelCanvas.activeSelf)
+		{
+			return;
 		}
 
-		var devices = HelmetRadioManager.Devices ?? Array.Empty<string>();
-		string display;
-		if (string.IsNullOrEmpty(DeviceName))
+		EnsureLoaded();
+		_syncingUi = true;
+		try
 		{
-			display = T("System default", "系统默认");
-			if (devices.Length > 0)
+			_panelTitle.text = T("HELMET RADIO", "头盔无线电");
+			OWUIFactory.RefreshTextFont(_panelTitle);
+
+			_deviceHeaderLabel.text = T("Input device", "输入设备");
+			OWUIFactory.RefreshTextFont(_deviceHeaderLabel);
+
+			var devices = HelmetRadioManager.Devices ?? Array.Empty<string>();
+			string display;
+			if (string.IsNullOrEmpty(DeviceName))
 			{
-				display += " (" + Shorten(devices[0], 30) + ")";
+				display = T("System default", "系统默认");
+				if (devices.Length > 0)
+				{
+					display += " (" + Shorten(devices[0], 30) + ")";
+				}
 			}
-		}
-		else
-		{
-			display = Shorten(DeviceName, 38);
-		}
+			else
+			{
+				display = Shorten(DeviceName, 38);
+			}
+			_deviceValueText.text = display;
+			OWUIFactory.RefreshTextFont(_deviceValueText);
+			_noDeviceNotice.gameObject.SetActive(devices.Length == 0);
+			if (devices.Length == 0)
+			{
+				_noDeviceNotice.text = T("No recording device found.", "未找到录音设备。");
+				OWUIFactory.RefreshTextFont(_noDeviceNotice);
+			}
 
-		GUILayout.Label(display, _label, GUILayout.ExpandWidth(true));
-		if (GUILayout.Button(">", _button, GUILayout.Width(34f)))
-		{
-			CycleDevice(1);
+			_volumeLabel.text = T("Volume", "音量");
+			OWUIFactory.RefreshTextFont(_volumeLabel);
+			_volumeSlider.SetValueWithoutNotify(Volume);
+			_volumeValueText.text = Mathf.RoundToInt(Volume * 100f) + "%";
+
+			_gainLabel.text = T("Microphone gain", "麦克风增益");
+			OWUIFactory.RefreshTextFont(_gainLabel);
+			_gainSlider.SetValueWithoutNotify(Gain);
+			_gainValueText.text = Gain.ToString("0.00", CultureInfo.InvariantCulture) + "x";
+
+			_thresholdLabel.text = T("VAD threshold", "语音阈值");
+			OWUIFactory.RefreshTextFont(_thresholdLabel);
+			_thresholdSlider.SetValueWithoutNotify(Threshold);
+			_thresholdValueText.text = Threshold <= 0f
+				? T("Auto", "自动")
+				: Threshold.ToString("0.000", CultureInfo.InvariantCulture);
+			OWUIFactory.RefreshTextFont(_thresholdValueText);
+
+			_thresholdHint.text = T(
+				"0 = automatic sensitivity (noise floor tracked while not speaking)",
+				"0 = 自动灵敏度（不说话时跟踪环境噪声）");
+			OWUIFactory.RefreshTextFont(_thresholdHint);
+
+			_muteBtn.Label.text = Muted
+				? T($"Microphone: MUTED  [{KeyName(CompanionKeys.Get(Key.F8))}]", $"麦克风：已静音  [{KeyName(CompanionKeys.Get(Key.F8))}]")
+				: T($"Microphone: live  [{KeyName(CompanionKeys.Get(Key.F8))} to mute]", $"麦克风：开启  [{KeyName(CompanionKeys.Get(Key.F8))} 静音]");
+			OWUIFactory.RefreshTextFont(_muteBtn.Label);
+			_muteBtn.Visual.SetActiveState(Muted);
+
+			_modeBtn.Label.text = PushOnly
+				? T("Mode: Push to talk", "语音模式：按键发言")
+				: T("Mode: Voice activation", "语音模式：自动语音检测");
+			OWUIFactory.RefreshTextFont(_modeBtn.Label);
+			_modeBtn.Visual.SetActiveState(PushOnly);
+
+			UpdateMicMeter();
+			RefreshPlayerMuteList();
+
+			_closeBtn.Label.text = T(
+				$"Save & close  [{KeyName(CompanionKeys.Get(Key.F9))} / Esc]",
+				$"保存并关闭  [{KeyName(CompanionKeys.Get(Key.F9))} / Esc]");
+			OWUIFactory.RefreshTextFont(_closeBtn.Label);
+
+			_defaultsBtn.Label.text = T("Defaults", "恢复默认");
+			OWUIFactory.RefreshTextFont(_defaultsBtn.Label);
 		}
-		GUILayout.EndHorizontal();
-		if (devices.Length == 0)
+		finally
 		{
-			GUILayout.Label(T("No recording device found.", "未找到录音设备。"), _small);
+			_syncingUi = false;
 		}
 	}
 
-	private static void DrawVolumeRow()
-	{
-		GUILayout.BeginHorizontal();
-		GUILayout.Label(T("Volume", "音量"), _label, GUILayout.Width(150f));
-		var value = GUILayout.HorizontalSlider(Volume, 0f, MaxVolume, GUILayout.ExpandWidth(true));
-		if (Mathf.Abs(value - Volume) > 0.0005f)
-		{
-			SetVolume(value);
-		}
-		GUILayout.Label(Mathf.RoundToInt(Volume * 100f) + "%", _value, GUILayout.Width(64f));
-		GUILayout.EndHorizontal();
-	}
-
-	private static void DrawGainRow()
-	{
-		GUILayout.BeginHorizontal();
-		GUILayout.Label(T("Microphone gain", "麦克风增益"), _label, GUILayout.Width(150f));
-		var value = GUILayout.HorizontalSlider(Gain, MinGain, MaxGain, GUILayout.ExpandWidth(true));
-		if (Mathf.Abs(value - Gain) > 0.001f)
-		{
-			SetGain(value);
-		}
-		GUILayout.Label(Gain.ToString("0.00", CultureInfo.InvariantCulture) + "x", _value, GUILayout.Width(64f));
-		GUILayout.EndHorizontal();
-	}
-
-	private static void DrawThresholdRow()
-	{
-		GUILayout.BeginHorizontal();
-		GUILayout.Label(T("VAD threshold", "语音阈值"), _label, GUILayout.Width(150f));
-		var value = GUILayout.HorizontalSlider(Threshold, 0f, MaxThreshold, GUILayout.ExpandWidth(true));
-		if (Mathf.Abs(value - Threshold) > 0.0002f)
-		{
-			SetThreshold(value);
-		}
-		GUILayout.Label(Threshold <= 0f
-			? T("Auto", "自动")
-			: Threshold.ToString("0.000", CultureInfo.InvariantCulture), _value, GUILayout.Width(64f));
-		GUILayout.EndHorizontal();
-	}
-
-	private static void DrawMicTest()
+	private static void UpdateMicMeter()
 	{
 		var capturing = HelmetRadioManager.Capturing;
 		var level = capturing ? HelmetRadioManager.InputLevel : 0f;
@@ -485,148 +640,406 @@ public static class RadioSettings
 		var level01 = Mathf.Clamp01((levelDb + 60f) / 60f);
 		var threshold01 = Mathf.Clamp01((thresholdDb + 60f) / 60f);
 
-		GUILayout.BeginHorizontal();
-		GUILayout.Label(T("Microphone test", "麦克风测试"), _label, GUILayout.Width(150f));
-		GUILayout.Label(string.Format(CultureInfo.InvariantCulture, "{0:0} dB   /   {1} {2:0} dB",
-			levelDb, T("gate", "门限"), thresholdDb), _small, GUILayout.ExpandWidth(true));
+		_micTestLabel.text = T("Microphone test", "麦克风测试");
+		OWUIFactory.RefreshTextFont(_micTestLabel);
+		_micTestDbText.text = string.Format(CultureInfo.InvariantCulture, "{0:0} dB   /   {1} {2:0} dB",
+			levelDb, T("gate", "门限"), thresholdDb);
+		OWUIFactory.RefreshTextFont(_micTestDbText);
+
+		_micTestMutedText.gameObject.SetActive(Muted);
 		if (Muted)
 		{
-			GUILayout.Label(T("muted", "已静音"), _value, GUILayout.Width(64f));
-		}
-		GUILayout.EndHorizontal();
-
-		var bar = GUILayoutUtility.GetRect(10f, 16f, GUILayout.ExpandWidth(true), GUILayout.Height(16f));
-		if (Event.current.type == EventType.Repaint)
-		{
-			var oldColor = GUI.color;
-			GUI.color = new Color(0.08f, 0.1f, 0.12f, 0.95f);
-			GUI.DrawTexture(bar, Texture2D.whiteTexture);
-			if (level01 > 0f)
-			{
-				GUI.color = level >= threshold
-					? new Color(0.28f, 0.86f, 0.55f, 1f)
-					: new Color(0.42f, 0.6f, 0.7f, 1f);
-				GUI.DrawTexture(new Rect(bar.x, bar.y, bar.width * level01, bar.height), Texture2D.whiteTexture);
-			}
-
-			GUI.color = new Color(1f, 0.92f, 0.55f, 0.95f);
-			GUI.DrawTexture(new Rect(bar.x + Mathf.Clamp(bar.width * threshold01 - 1f, 0f, bar.width - 2f), bar.y, 2f, bar.height), Texture2D.whiteTexture);
-			GUI.color = oldColor;
+			_micTestMutedText.text = T("muted", "已静音");
+			OWUIFactory.RefreshTextFont(_micTestMutedText);
 		}
 
-		if (!capturing)
-		{
-			GUILayout.Label(T("No microphone input. Speak to test once recording starts.", "无麦克风输入。开始录音后对着麦克风说话即可测试。"), _small);
-		}
-		else
-		{
-			GUILayout.Label(T("Speak to test; the bar shows live input and the marker shows the gate.", "说话即可测试；亮条为实时输入电平，竖线为门限。"), _small);
-		}
+		_micLevelFill.anchorMax = new Vector2(level01, 1f);
+		_micLevelFillImage.color = level >= threshold ? OWUITheme.LiveGreen : OWUITheme.SignalCyan;
+		_micGateMarker.anchorMin = new Vector2(threshold01, 0f);
+		_micGateMarker.anchorMax = new Vector2(threshold01, 1f);
+
+		_micTestHint.text = !capturing
+			? T("No microphone input. Speak to test once recording starts.", "无麦克风输入。开始录音后对着麦克风说话即可测试。")
+			: T("Speak to test; the bar shows live input and the marker shows the gate.", "说话即可测试；亮条为实时输入电平，竖线为门限。");
+		OWUIFactory.RefreshTextFont(_micTestHint);
 	}
 
-	private static void DrawPlayerMutes()
+	private static void RefreshPlayerMuteList()
 	{
-		GUILayout.Label(T("Mute individual players", "单人静音"), _label);
+		_playerMuteHeader.text = T("Mute individual players", "单人静音");
+		OWUIFactory.RefreshTextFont(_playerMuteHeader);
+
 		var players = new List<PlayerInfo>();
 		var localId = CompanionSession.LocalId;
+		var sig = new StringBuilder();
 		foreach (var player in QSBPlayerManager.PlayerList)
 		{
 			if (player != null && player.PlayerId != 0 && player.PlayerId != localId)
 			{
 				players.Add(player);
+				sig.Append(player.PlayerId).Append(':').Append(player.Name ?? "").Append(';');
 			}
 		}
 
-		if (players.Count == 0)
+		var signature = sig.ToString();
+		var rebuilt = false;
+		if (signature != _lastPlayerSignature)
 		{
-			GUILayout.Label(T("No other players connected.", "没有其他已连接的玩家。"), _small);
-			return;
-		}
-
-		var listHeight = Mathf.Clamp(players.Count * 30f, 30f, 126f);
-		_playerScroll = GUILayout.BeginScrollView(_playerScroll, GUILayout.Height(listHeight));
-		foreach (var player in players)
-		{
-			var muted = IsPlayerMuted(player.PlayerId);
-			var name = SanitizeName(player.Name);
-			if (string.IsNullOrEmpty(name))
+			_lastPlayerSignature = signature;
+			rebuilt = true;
+			foreach (var row in _playerRows)
 			{
-				name = T("Player", "玩家") + " " + player.PlayerId.ToString(CultureInfo.InvariantCulture);
+				if (row.Root != null)
+				{
+					UnityEngine.Object.Destroy(row.Root);
+				}
 			}
+			_playerRows.Clear();
 
-			GUILayout.BeginHorizontal();
-			GUILayout.Label(name, _label, GUILayout.ExpandWidth(true));
-			if (GUILayout.Button(muted ? T("Unmute", "取消静音") : T("Mute", "静音"),
-				muted ? _buttonActive : _button, GUILayout.Width(108f), GUILayout.Height(26f)))
+			foreach (var player in players)
 			{
-				TogglePlayerMute(player.PlayerId);
+				var rowRect = OWUIFactory.CreateFramedPanel(
+					_playerScroll.Content,
+					"PlayerRow",
+					OWUITheme.PanelSecondaryBackground,
+					OWUITheme.BorderSubtle,
+					false,
+					out _,
+					out _);
+				var le = rowRect.gameObject.AddComponent<LayoutElement>();
+				le.preferredHeight = 42f;
+				le.minHeight = 42f;
+
+				var hlg = rowRect.gameObject.AddComponent<HorizontalLayoutGroup>();
+				hlg.padding = new RectOffset(14, 10, 5, 5);
+				hlg.spacing = 10f;
+				hlg.childAlignment = TextAnchor.MiddleLeft;
+				hlg.childControlWidth = true;
+				hlg.childControlHeight = true;
+				hlg.childForceExpandWidth = false;
+				hlg.childForceExpandHeight = false;
+
+				var nameText = OWUIFactory.CreateText(rowRect, "PlayerName", "", 19, OWUITheme.SoftWhite);
+				var nameLayout = nameText.gameObject.AddComponent<LayoutElement>();
+				nameLayout.flexibleWidth = 1f;
+
+				var pid = player.PlayerId;
+				var btn = OWUIFactory.CreateButton(rowRect, "MutePlayer", "", () =>
+				{
+					TogglePlayerMute(pid);
+					TickPanel();
+				}, 18, secondary: true, playToggleSound: true, showAccentBar: false);
+				var btnLayout = btn.Rect.gameObject.AddComponent<LayoutElement>();
+				btnLayout.preferredWidth = 136f;
+				btnLayout.preferredHeight = 32f;
+
+				_playerRows.Add(new PlayerMuteRow
+				{
+					Root = rowRect.gameObject,
+					NameText = nameText,
+					Button = btn,
+					PlayerId = pid
+				});
 			}
-			GUILayout.EndHorizontal();
-		}
-		GUILayout.EndScrollView();
-	}
-
-	/// <summary>Small always-on status readout shown while the settings panel is closed.</summary>
-	public static void DrawHud()
-	{
-		if (!HelmetRadioManager.RadioAvailable || HelmetRadioManager.MenuOpen || CompanionSession.BlockShortcuts)
-		{
-			return;
 		}
 
-		if (OWTime.IsPaused() || OWInput.IsInputMode(InputMode.None | InputMode.Menu | InputMode.Map
-			| InputMode.KeyboardInput | InputMode.Dialogue | InputMode.ShipComputer | InputMode.Rebinding))
+		var hasOthers = players.Count > 0;
+		_noPlayersLabel.gameObject.SetActive(!hasOthers);
+		_playerScroll.ScrollRect.gameObject.SetActive(hasOthers);
+		if (!hasOthers)
 		{
-			return;
-		}
-
-		if (Event.current.type != EventType.Repaint)
-		{
-			return;
-		}
-
-		EnsureStyles();
-		var privateChannel = HelmetRadioManager.PrivateChannel;
-		var transmitting = HelmetRadioManager.Transmitting;
-		var status = T("RADIO", "无线电") + "  " + (privateChannel ? T("PRIVATE", "私有频道") : T("PUBLIC", "公共频道"));
-		if (Muted)
-		{
-			status += T("   MUTED", "   已静音");
-		}
-		if (transmitting)
-		{
-			status += T("   TX", "   发射中");
-		}
-
-		if (transmitting && !Muted)
-		{
-			_hud.normal.textColor = new Color(0.45f, 1f, 0.58f, 0.98f);
-		}
-		else if (Muted)
-		{
-			_hud.normal.textColor = new Color(1f, 0.58f, 0.38f, 0.98f);
-		}
-		else if (privateChannel)
-		{
-			_hud.normal.textColor = new Color(1f, 0.66f, 0.9f, 0.98f);
+			_noPlayersLabel.text = T("No other players connected.", "没有其他已连接的玩家。");
+			OWUIFactory.RefreshTextFont(_noPlayersLabel);
 		}
 		else
 		{
-			_hud.normal.textColor = new Color(0.82f, 0.95f, 1f, 0.95f);
+			for (var i = 0; i < players.Count && i < _playerRows.Count; i++)
+			{
+				var player = players[i];
+				var row = _playerRows[i];
+				var name = SanitizeName(player.Name);
+				if (string.IsNullOrEmpty(name))
+				{
+					name = T("Player", "玩家") + " " + player.PlayerId.ToString(CultureInfo.InvariantCulture);
+				}
+				row.NameText.text = name;
+				OWUIFactory.RefreshTextFont(row.NameText);
+
+				var muted = IsPlayerMuted(player.PlayerId);
+				row.Button.Label.text = muted ? T("Unmute", "取消静音") : T("Mute", "静音");
+				OWUIFactory.RefreshTextFont(row.Button.Label);
+				row.Button.Visual.SetActiveState(muted);
+			}
 		}
 
-		var hints = $"{CompanionKeys.Get(Key.F8)} " + T("mic", "麦克风") + $"   {CompanionKeys.Get(Key.F9)} " + T("settings", "设置");
-		if (CompanionSession.Enabled) hints += $"   {CompanionKeys.Get(Key.LeftAlt)} " + T("private", "私有");
-		var statusSize = _hud.CalcSize(new GUIContent(status));
-		var hintSize = _hudSmall.CalcSize(new GUIContent(hints));
-		var rect = new Rect(16f, 16f, Mathf.Max(statusSize.x, hintSize.x) + 20f, statusSize.y + hintSize.y + 14f);
-		var oldColor = GUI.color;
-		GUI.color = new Color(0.02f, 0.04f, 0.06f, 0.5f);
-		GUI.DrawTexture(rect, Texture2D.whiteTexture);
-		GUI.color = oldColor;
-		GUI.Label(new Rect(rect.x + 10f, rect.y + 5f, statusSize.x, statusSize.y), status, _hud);
-		GUI.Label(new Rect(rect.x + 10f, rect.y + 7f + statusSize.y, hintSize.x, hintSize.y), hints, _hudSmall);
+		if (rebuilt)
+		{
+			RebuildNavigation();
+		}
 	}
+
+	private static void RebuildNavigation()
+	{
+		var items = new List<Selectable>
+		{
+			_prevDeviceBtn.Button,
+			_volumeSlider,
+			_gainSlider,
+			_thresholdSlider,
+			_muteBtn.Button,
+			_modeBtn.Button
+		};
+		for (var i = 0; i < _playerRows.Count; i++)
+		{
+			items.Add(_playerRows[i].Button.Button);
+		}
+		items.Add(_closeBtn.Button);
+		OWUIFactory.BindVerticalNavigation(items);
+
+		// Horizontal linkage for prev/next device and close/defaults
+		LinkHorizontal(_prevDeviceBtn.Button, _nextDeviceBtn.Button);
+		LinkHorizontal(_closeBtn.Button, _defaultsBtn.Button);
+	}
+
+	private static void LinkHorizontal(Selectable left, Selectable right)
+	{
+		var navL = left.navigation;
+		navL.selectOnRight = right;
+		left.navigation = navL;
+
+		var navR = right.navigation;
+		navR.selectOnLeft = left;
+		right.navigation = navR;
+	}
+
+	private static void EnsurePanelBuilt()
+	{
+		if (_panelCanvas != null)
+		{
+			return;
+		}
+
+		_panelCanvas = OWUIFactory.CreateCanvas("QSB_RadioSettingsCanvas", 120, true, out _);
+		UnityEngine.Object.DontDestroyOnLoad(_panelCanvas);
+		OWUIFactory.CreateBackdropBlocker(_panelCanvas.transform);
+
+		var panel = OWUIFactory.CreateFramedPanel(
+			_panelCanvas.transform,
+			"RadioSettingsPanel",
+			OWUITheme.PanelBackground,
+			OWUITheme.PrimaryAmber,
+			true,
+			out _,
+			out _);
+		panel.anchorMin = new Vector2(0.5f, 0.5f);
+		panel.anchorMax = new Vector2(0.5f, 0.5f);
+		panel.pivot = new Vector2(0.5f, 0.5f);
+		panel.sizeDelta = new Vector2(760f, 700f);
+
+		var rootVlg = panel.gameObject.AddComponent<VerticalLayoutGroup>();
+		rootVlg.padding = new RectOffset(28, 28, 22, 22);
+		rootVlg.spacing = 10f;
+		rootVlg.childAlignment = TextAnchor.UpperLeft;
+		rootVlg.childControlWidth = true;
+		rootVlg.childControlHeight = true;
+		rootVlg.childForceExpandWidth = true;
+		rootVlg.childForceExpandHeight = false;
+
+		_panelTitle = OWUIFactory.CreateText(panel, "Title", "", 28, OWUITheme.PrimaryAmber, TextAnchor.MiddleLeft, FontStyle.Bold);
+		_panelTitle.gameObject.AddComponent<LayoutElement>().preferredHeight = 36f;
+
+		OWUIFactory.CreateDivider(panel, OWUITheme.BorderNormal, 1.5f);
+
+		// Device row
+		var deviceRow = CreateRow(panel, 38f);
+		_deviceHeaderLabel = OWUIFactory.CreateText(deviceRow, "DeviceLabel", "", 20, OWUITheme.SoftWhite);
+		_deviceHeaderLabel.gameObject.AddComponent<LayoutElement>().preferredWidth = 175f;
+
+		_prevDeviceBtn = OWUIFactory.CreateButton(deviceRow, "PrevDevice", "<", () =>
+		{
+			CycleDevice(-1);
+			TickPanel();
+		}, 20, secondary: true, playToggleSound: true, showAccentBar: false);
+		_prevDeviceBtn.Rect.gameObject.AddComponent<LayoutElement>().preferredWidth = 44f;
+
+		var devBox = OWUIFactory.CreateFramedPanel(deviceRow, "DeviceValueBox", OWUITheme.PanelSecondaryBackground, OWUITheme.BorderSubtle, false, out _, out _);
+		var devBoxLayout = devBox.gameObject.AddComponent<LayoutElement>();
+		devBoxLayout.flexibleWidth = 1f;
+		devBoxLayout.preferredHeight = 36f;
+		_deviceValueText = OWUIFactory.CreateText(devBox, "DeviceValue", "", 19, OWUITheme.WarmGold, TextAnchor.MiddleCenter);
+		OWUIFactory.Stretch(_deviceValueText.rectTransform, 8f);
+
+		_nextDeviceBtn = OWUIFactory.CreateButton(deviceRow, "NextDevice", ">", () =>
+		{
+			CycleDevice(1);
+			TickPanel();
+		}, 20, secondary: true, playToggleSound: true, showAccentBar: false);
+		_nextDeviceBtn.Rect.gameObject.AddComponent<LayoutElement>().preferredWidth = 44f;
+
+		_noDeviceNotice = OWUIFactory.CreateText(panel, "NoDevice", "", 16, OWUITheme.AlertRed);
+		_noDeviceNotice.gameObject.AddComponent<LayoutElement>().preferredHeight = 22f;
+
+		// Sliders
+		(_volumeLabel, _volumeSlider, _volumeValueText) = CreateSliderRow(panel, "Volume", 0f, MaxVolume, Volume, v =>
+		{
+			if (_syncingUi) return;
+			SetVolume(v);
+			Save();
+			TickPanel();
+		});
+
+		(_gainLabel, _gainSlider, _gainValueText) = CreateSliderRow(panel, "Gain", MinGain, MaxGain, Gain, v =>
+		{
+			if (_syncingUi) return;
+			SetGain(v);
+			Save();
+			TickPanel();
+		});
+
+		(_thresholdLabel, _thresholdSlider, _thresholdValueText) = CreateSliderRow(panel, "Threshold", 0f, MaxThreshold, Threshold, v =>
+		{
+			if (_syncingUi) return;
+			SetThreshold(v);
+			Save();
+			TickPanel();
+		});
+
+		_thresholdHint = OWUIFactory.CreateText(panel, "ThresholdHint", "", 16, OWUITheme.MutedText);
+		_thresholdHint.gameObject.AddComponent<LayoutElement>().preferredHeight = 22f;
+
+		// Mute & Mode buttons
+		var toggleRow = CreateRow(panel, 42f);
+		_muteBtn = OWUIFactory.CreateButton(toggleRow, "MuteToggle", "", () =>
+		{
+			ToggleMuted();
+			TickPanel();
+		}, 19, playToggleSound: true);
+		_muteBtn.Rect.gameObject.AddComponent<LayoutElement>().flexibleWidth = 1f;
+
+		_modeBtn = OWUIFactory.CreateButton(toggleRow, "ModeToggle", "", () =>
+		{
+			PushOnly = !PushOnly;
+			PlayerPrefs.SetInt(KeyPushOnly, PushOnly ? 1 : 0);
+			Save();
+			TickPanel();
+		}, 19, playToggleSound: true);
+		_modeBtn.Rect.gameObject.AddComponent<LayoutElement>().flexibleWidth = 1f;
+
+		// Mic test section
+		var micHeaderRow = CreateRow(panel, 26f);
+		_micTestLabel = OWUIFactory.CreateText(micHeaderRow, "MicLabel", "", 19, OWUITheme.SoftWhite);
+		_micTestLabel.gameObject.AddComponent<LayoutElement>().preferredWidth = 175f;
+		_micTestDbText = OWUIFactory.CreateText(micHeaderRow, "MicDb", "", 16, OWUITheme.MutedText);
+		_micTestDbText.gameObject.AddComponent<LayoutElement>().flexibleWidth = 1f;
+		_micTestMutedText = OWUIFactory.CreateText(micHeaderRow, "MicMuted", "", 16, OWUITheme.AlertRed, TextAnchor.MiddleRight, FontStyle.Bold);
+		_micTestMutedText.gameObject.AddComponent<LayoutElement>().preferredWidth = 90f;
+
+		var meterOuter = OWUIFactory.CreateFramedPanel(panel, "MicMeter", new Color(0.05f, 0.06f, 0.08f, 0.95f), OWUITheme.BorderSubtle, false, out _, out _);
+		var meterLayout = meterOuter.gameObject.AddComponent<LayoutElement>();
+		meterLayout.preferredHeight = 18f;
+		meterLayout.minHeight = 18f;
+
+		var meterInner = OWUIFactory.CreateRect("MeterInner", meterOuter);
+		OWUIFactory.Stretch(meterInner, 2f);
+
+		var fillRect = OWUIFactory.CreateRect("LevelFill", meterInner);
+		fillRect.anchorMin = Vector2.zero;
+		fillRect.anchorMax = new Vector2(0f, 1f);
+		fillRect.offsetMin = Vector2.zero;
+		fillRect.offsetMax = Vector2.zero;
+		_micLevelFillImage = fillRect.gameObject.AddComponent<Image>();
+		_micLevelFillImage.sprite = OWUIKeyIcons.SolidSprite;
+		_micLevelFillImage.color = OWUITheme.SignalCyan;
+		_micLevelFill = fillRect;
+
+		var gateRect = OWUIFactory.CreateRect("GateMarker", meterInner);
+		gateRect.anchorMin = new Vector2(0.5f, 0f);
+		gateRect.anchorMax = new Vector2(0.5f, 1f);
+		gateRect.pivot = new Vector2(0.5f, 0.5f);
+		gateRect.sizeDelta = new Vector2(3f, 0f);
+		gateRect.anchoredPosition = Vector2.zero;
+		var gateImg = gateRect.gameObject.AddComponent<Image>();
+		gateImg.sprite = OWUIKeyIcons.SolidSprite;
+		gateImg.color = OWUITheme.WarmGold;
+		_micGateMarker = gateRect;
+
+		_micTestHint = OWUIFactory.CreateText(panel, "MicHint", "", 15, OWUITheme.MutedText);
+		_micTestHint.gameObject.AddComponent<LayoutElement>().preferredHeight = 20f;
+
+		OWUIFactory.CreateDivider(panel, OWUITheme.BorderSubtle, 1f);
+
+		// Player mutes
+		_playerMuteHeader = OWUIFactory.CreateText(panel, "PlayerMuteHeader", "", 20, OWUITheme.SoftWhite, TextAnchor.MiddleLeft, FontStyle.Bold);
+		_playerMuteHeader.gameObject.AddComponent<LayoutElement>().preferredHeight = 26f;
+
+		_noPlayersLabel = OWUIFactory.CreateText(panel, "NoPlayers", "", 17, OWUITheme.MutedText);
+		_noPlayersLabel.gameObject.AddComponent<LayoutElement>().preferredHeight = 24f;
+
+		_playerScroll = OWUIFactory.CreateScrollView(panel, "PlayerMuteScroll", 6f);
+		var scrollLayout = _playerScroll.ScrollRect.gameObject.AddComponent<LayoutElement>();
+		scrollLayout.flexibleHeight = 1f;
+		scrollLayout.minHeight = 90f;
+
+		// Footer buttons
+		var footerRow = CreateRow(panel, 44f);
+		_closeBtn = OWUIFactory.CreateButton(footerRow, "CloseBtn", "", () =>
+		{
+			HelmetRadioManager.CloseSettings();
+		}, 20);
+		_closeBtn.Rect.gameObject.AddComponent<LayoutElement>().flexibleWidth = 1f;
+
+		_defaultsBtn = OWUIFactory.CreateButton(footerRow, "DefaultsBtn", "", () =>
+		{
+			ResetDefaults();
+			TickPanel();
+		}, 20, secondary: true);
+		_defaultsBtn.Rect.gameObject.AddComponent<LayoutElement>().preferredWidth = 170f;
+
+		RebuildNavigation();
+		_panelCanvas.SetActive(false);
+	}
+
+	private static Transform CreateRow(Transform parent, float height)
+	{
+		var row = OWUIFactory.CreateRect("Row", parent);
+		var le = row.gameObject.AddComponent<LayoutElement>();
+		le.preferredHeight = height;
+		le.minHeight = height;
+
+		var hlg = row.gameObject.AddComponent<HorizontalLayoutGroup>();
+		hlg.spacing = 12f;
+		hlg.childAlignment = TextAnchor.MiddleLeft;
+		hlg.childControlWidth = true;
+		hlg.childControlHeight = true;
+		hlg.childForceExpandWidth = false;
+		hlg.childForceExpandHeight = true;
+		return row;
+	}
+
+	private static (Text label, Slider slider, Text value) CreateSliderRow(
+		Transform parent,
+		string name,
+		float min,
+		float max,
+		float current,
+		UnityEngine.Events.UnityAction<float> onChanged)
+	{
+		var row = CreateRow(parent, 34f);
+		var label = OWUIFactory.CreateText(row, name + "Label", "", 20, OWUITheme.SoftWhite);
+		label.gameObject.AddComponent<LayoutElement>().preferredWidth = 175f;
+
+		var slider = OWUIFactory.CreateSlider(row, name + "Slider", min, max, current, onChanged);
+		var sliderLayout = slider.gameObject.AddComponent<LayoutElement>();
+		sliderLayout.flexibleWidth = 1f;
+		sliderLayout.preferredHeight = 24f;
+
+		var value = OWUIFactory.CreateText(row, name + "Value", "", 19, OWUITheme.WarmGold, TextAnchor.MiddleRight);
+		value.gameObject.AddComponent<LayoutElement>().preferredWidth = 86f;
+
+		return (label, slider, value);
+	}
+
+	#endregion
 
 	private static void CycleDevice(int direction)
 	{

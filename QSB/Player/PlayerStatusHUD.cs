@@ -1,36 +1,82 @@
+using System.Linq;
 using QSB.Companion;
 using QSB.Inputs;
-using UnityEngine.InputSystem;
+using QSB.Localization;
+using QSB.Player.TransformSync;
+using QSB.ShipSync;
 using QSB.Spectate;
 using QSB.TriggerSync.WorldObjects;
+using QSB.UI;
 using QSB.Utility;
 using UnityEngine;
+using UnityEngine.InputSystem;
+using UnityEngine.UI;
 
 namespace QSB.Player;
 
 /// <summary>
-/// on-screen feedback for the two states that otherwise have no visible sign at all:
-/// being invisible (you cannot see yourself) and spectating (you are looking through
-/// someone else's eyes).
-/// <para/>
-/// the persistent readout is drawn at the top of the screen while a state is active, and
-/// <see cref="Notify"/> posts the game's own one-shot notification when it changes.
+/// Unified Outer Wilds-styled HUD feedback for player status overlays:
+/// invisibility / spectating status capsule, finale signal subtitles, and
+/// respawn waiting notice, alongside native <see cref="NotificationManager"/> toasts.
 /// </summary>
 public class PlayerStatusHUD : MonoBehaviour, IAddComponentOnStart
 {
-	private const float Padding = 8f;
-	private const int FontSize = 14;
+	private static PlayerStatusHUD _instance;
 
-	private static GUIStyle _style;
-	private GUIStyle _signalStyle;
+	private GameObject _canvasObject;
+	private CanvasGroup _rootGroup;
+
+	private GameObject _statusPanel;
+	private CanvasGroup _statusGroup;
+	private GameObject _invisibleRow;
+	private Text _invisibleStatusText;
+	private OWUIKeyBadge _invisibleExitKey;
+	private Text _invisibleExitLabel;
+
+	private GameObject _spectateRow;
+	private Text _spectateTargetText;
+	private OWUIKeyBadge _spectatePrevKey;
+	private OWUIKeyBadge _spectateNextKey;
+	private Text _spectateSwitchLabel;
+	private OWUIKeyBadge _spectateViewKey;
+	private Text _spectateViewLabel;
+	private OWUIKeyBadge _spectateExitKey;
+	private Text _spectateExitLabel;
+	private OWUIKeyBadge _spectateHoldKey;
+	private Text _spectateHoldLabel;
+
+	private GameObject _signalPanel;
+	private CanvasGroup _signalGroup;
+	private Text _signalText;
+
+	private GameObject _deathPanel;
+	private Text _deathTitleText;
+	private Text _deathSubText;
+
+	private void Awake()
+	{
+		_instance = this;
+	}
+
+	private void OnDestroy()
+	{
+		if (_instance == this)
+		{
+			_instance = null;
+		}
+		DestroyHudObjects();
+	}
 
 	public static void ResetSession()
 	{
-		_style = null;
+		if (_instance != null)
+		{
+			_instance.HideAll();
+		}
 	}
 
 	/// <summary>
-	/// post a short message in the game's HUD notification style.
+	/// Post a short message in the game's native HUD notification style.
 	/// </summary>
 	public static void Notify(string message)
 	{
@@ -43,72 +89,87 @@ public class PlayerStatusHUD : MonoBehaviour, IAddComponentOnStart
 		manager.PostNotification(new NotificationData(NotificationTarget.Player, message, 3f));
 	}
 
-	private static GUIStyle GetStyle()
+	private void LateUpdate()
 	{
-		if (_style == null)
-		{
-			_style = new GUIStyle(GUI.skin.label)
-			{
-				fontSize = FontSize,
-				fontStyle = FontStyle.Bold,
-				alignment = TextAnchor.MiddleCenter,
-				wordWrap = false
-			};
-		}
-
-		_style.font = TextTranslation.GetFont(true);
-		_style.normal.textColor = Color.white;
-		return _style;
-	}
-
-	private void OnGUI()
-	{
-		if (Event.current.type != EventType.Repaint)
-		{
-			return;
-		}
-
-		// both states are multiplayer only, and this runs every frame from the title screen on.
-		// bailing out first also keeps us away from any player lookup while there is no player.
 		if (!QSBCore.IsInMultiplayer)
 		{
+			HideAll();
 			return;
 		}
+
+		EnsureBuilt();
+		if (_canvasObject == null)
+		{
+			return;
+		}
+
+		var promptsVisible = GUIMode.AreScreenPromptsVisible();
+		var paused = OWTime.IsPaused();
 
 		var finale = QSBInflationTrigger.Current;
-		if (finale?.FinaleStarted == true)
+		var inFinale = finale?.FinaleStarted == true;
+
+		UpdateStatusPanel(!paused && promptsVisible && !inFinale);
+		UpdateSignalPanel(!paused && inFinale, finale);
+		UpdateDeathPanel(!paused);
+
+		var anyActive = _statusPanel.activeSelf || _signalPanel.activeSelf || _deathPanel.activeSelf;
+		if (_canvasObject.activeSelf != anyActive)
 		{
-			ShowSignal(finale);
-			return;
+			_canvasObject.SetActive(anyActive);
 		}
+	}
 
-		var invisible = QSBInvisibility.IsInvisible;
+	private void HideAll()
+	{
+		if (_statusPanel != null) _statusPanel.SetActive(false);
+		if (_signalPanel != null) _signalPanel.SetActive(false);
+		if (_deathPanel != null) _deathPanel.SetActive(false);
+		if (_canvasObject != null) _canvasObject.SetActive(false);
+	}
 
+	private void DestroyHudObjects()
+	{
+		if (_canvasObject != null)
+		{
+			Destroy(_canvasObject);
+			_canvasObject = null;
+		}
+	}
+
+	private void UpdateStatusPanel(bool allowed)
+	{
+		var invisible = allowed && QSBInvisibility.IsInvisible;
 		var spectateManager = SpectateManager.Instance;
-		var spectating = spectateManager != null && spectateManager.IsSpectating;
+		var spectating = allowed && spectateManager != null && spectateManager.IsSpectating;
 
 		if (!invisible && !spectating)
 		{
+			_statusPanel.SetActive(false);
 			return;
 		}
 
-		var text = string.Empty;
+		_statusPanel.SetActive(true);
+		_statusGroup.alpha = CompanionSession.Modal ? 0.4f : 1f;
+
 		var chinese = CompanionSession.Chinese;
 
+		_invisibleRow.SetActive(invisible);
 		if (invisible)
 		{
-			var key = CompanionKeys.Get(Key.V);
-			text = chinese ? $"隐身中     [{key}] 退出" : $"INVISIBLE     [{key}] exit";
+			_invisibleStatusText.text = chinese ? "隐身中" : "INVISIBLE";
+			OWUIFactory.RefreshTextFont(_invisibleStatusText);
+			_invisibleExitKey.SetKey(CompanionKeys.Get(Key.V));
+			_invisibleExitLabel.text = chinese ? "退出" : "exit";
+			OWUIFactory.RefreshTextFont(_invisibleExitLabel);
 		}
 
+		_spectateRow.SetActive(spectating);
 		if (spectating)
 		{
 			var targetName = SpectateManager.GetDisplayName(spectateManager.SpectateTarget);
-
-			if (text.Length > 0)
-			{
-				text += '\n';
-			}
+			_spectateTargetText.text = chinese ? $"观战：{targetName}" : $"SPECTATING: {targetName}";
+			OWUIFactory.RefreshTextFont(_spectateTargetText);
 
 			var viewMode = spectateManager.FollowTargetView
 				? (chinese ? "跟随" : "FOLLOW")
@@ -116,59 +177,254 @@ public class PlayerStatusHUD : MonoBehaviour, IAddComponentOnStart
 			var holdMode = spectateManager.HoldToSpectate
 				? (chinese ? "按住" : "HOLD")
 				: (chinese ? "持续" : "TOGGLE");
-			var arrows = $"{CompanionKeys.Get(Key.LeftArrow)}/{CompanionKeys.Get(Key.RightArrow)}";
-			if (arrows == "LeftArrow/RightArrow") arrows = "←/→";
-			text += chinese
-				? $"观战中：{targetName}     [{arrows}] 切换     [{CompanionKeys.Get(Key.T)}] 视角：{viewMode}     [{CompanionKeys.Get(Key.B)}] 退出     [{CompanionKeys.Get(Key.H)}] 模式：{holdMode}"
-				: $"SPECTATING: {targetName}     [{arrows}] switch     [{CompanionKeys.Get(Key.T)}] view: {viewMode}     [{CompanionKeys.Get(Key.B)}] exit     [{CompanionKeys.Get(Key.H)}] mode: {holdMode}";
+
+			_spectatePrevKey.SetKey(CompanionKeys.Get(Key.LeftArrow));
+			_spectateNextKey.SetKey(CompanionKeys.Get(Key.RightArrow));
+			_spectateSwitchLabel.text = chinese ? "切换" : "switch";
+			OWUIFactory.RefreshTextFont(_spectateSwitchLabel);
+
+			_spectateViewKey.SetKey(CompanionKeys.Get(Key.T));
+			_spectateViewLabel.text = chinese ? $"视角：{viewMode}" : $"view: {viewMode}";
+			OWUIFactory.RefreshTextFont(_spectateViewLabel);
+
+			_spectateExitKey.SetKey(CompanionKeys.Get(Key.B));
+			_spectateExitLabel.text = chinese ? "退出" : "exit";
+			OWUIFactory.RefreshTextFont(_spectateExitLabel);
+
+			_spectateHoldKey.SetKey(CompanionKeys.Get(Key.H));
+			_spectateHoldLabel.text = chinese ? $"模式：{holdMode}" : $"mode: {holdMode}";
+			OWUIFactory.RefreshTextFont(_spectateHoldLabel);
 		}
-
-		var style = GetStyle();
-		var size = style.CalcSize(new GUIContent(text));
-		var rect = new Rect(
-			(Screen.width - size.x) / 2f - Padding,
-			10f,
-			size.x + Padding * 2f,
-			size.y + Padding * 2f);
-
-		GUI.color = new Color(0f, 0f, 0f, 0.6f);
-		GUI.DrawTexture(rect, Texture2D.whiteTexture);
-		GUI.color = Color.white;
-
-		GUI.Label(rect, text, style);
 	}
 
-	// The helmet HUD and normal prompts can disappear when entering the sphere.
-	private void ShowSignal(QSBInflationTrigger finale)
+	private void UpdateSignalPanel(bool allowed, QSBInflationTrigger finale)
 	{
+		if (!allowed || finale == null)
+		{
+			_signalPanel.SetActive(false);
+			return;
+		}
+
 		var timeLeft = finale.MessageUntil - Time.time;
-		var waiting = timeLeft <= 0 && finale.WaitingFor > 0;
-		if (!waiting && (timeLeft <= 0 || string.IsNullOrEmpty(finale.SignalMessage)))
+		var waiting = timeLeft <= 0f && finale.WaitingFor > 0;
+		if (!waiting && (timeLeft <= 0f || string.IsNullOrEmpty(finale.SignalMessage)))
+		{
+			_signalPanel.SetActive(false);
+			return;
+		}
+
+		var text = waiting
+			? (QSBInflationTrigger.Chinese
+				? $"等待其余 {finale.WaitingFor} 名同伴"
+				: $"WAITING FOR COMPANIONS   {finale.WaitingFor}")
+			: finale.SignalMessage;
+
+		_signalPanel.SetActive(true);
+		_signalGroup.alpha = waiting ? 0.84f : Mathf.Clamp01(timeLeft * 2f);
+		_signalText.text = text;
+		OWUIFactory.RefreshTextFont(_signalText);
+	}
+
+	private void UpdateDeathPanel(bool allowed)
+	{
+		if (!allowed
+			|| PlayerTransformSync.LocalInstance == null
+			|| ShipManager.Instance == null
+			|| ShipManager.Instance.ShipCockpitUI == null
+			|| QSBPlayerManager.LocalPlayer == null
+			|| !QSBPlayerManager.LocalPlayer.IsDead)
+		{
+			_deathPanel.SetActive(false);
+			return;
+		}
+
+		var secondText = ShipManager.Instance.IsShipWrecked
+			? string.Format(QSBLocalization.Current.WaitingForAllToDie, QSBPlayerManager.PlayerList.Count(x => !x.IsDead))
+			: QSBLocalization.Current.WaitingForRespawn;
+
+		_deathPanel.SetActive(true);
+		_deathTitleText.text = QSBLocalization.Current.YouAreDead;
+		_deathSubText.text = secondText;
+		OWUIFactory.RefreshTextFont(_deathTitleText);
+		OWUIFactory.RefreshTextFont(_deathSubText);
+	}
+
+	private void EnsureBuilt()
+	{
+		if (_canvasObject != null)
 		{
 			return;
 		}
 
-		var text = finale.SignalMessage;
-		if (waiting)
-		{
-			text = QSBInflationTrigger.Chinese
-				? $"等待其余 {finale.WaitingFor} 名同伴"
-				: $"WAITING FOR COMPANIONS   {finale.WaitingFor}";
-		}
+		_canvasObject = OWUIFactory.CreateCanvas("QSB_PlayerStatusHUD", 40, false, out _rootGroup);
+		_canvasObject.transform.SetParent(transform, false);
 
-		_signalStyle ??= new GUIStyle(GUI.skin.label)
-		{
-			font = TextTranslation.GetFont(true),
-			richText = false,
-			alignment = TextAnchor.MiddleCenter
-		};
-		_signalStyle.fontSize = Mathf.Max(15, Screen.height / 52);
-		var rect = new Rect(0, Screen.height * .76f, Screen.width, _signalStyle.fontSize * 3);
-		var alpha = waiting ? .7f : Mathf.Clamp01(timeLeft * 2);
-		_signalStyle.normal.textColor = new Color(0, 0, 0, alpha);
-		GUI.Label(rect, text, _signalStyle);
-		rect.y -= 2;
-		_signalStyle.normal.textColor = new Color(1f, .86f, .66f, alpha);
-		GUI.Label(rect, text, _signalStyle);
+		BuildStatusCapsule();
+		BuildSignalBanner();
+		BuildDeathBanner();
+		HideAll();
+	}
+
+	private void BuildStatusCapsule()
+	{
+		var panelRect = OWUIFactory.CreateFramedPanel(
+			_canvasObject.transform,
+			"StatusCapsule",
+			OWUITheme.HudBackground,
+			OWUITheme.BorderNormal,
+			false,
+			out _,
+			out _);
+		panelRect.anchorMin = new Vector2(0.5f, 1f);
+		panelRect.anchorMax = new Vector2(0.5f, 1f);
+		panelRect.pivot = new Vector2(0.5f, 1f);
+		panelRect.anchoredPosition = new Vector2(0f, -16f);
+
+		_statusGroup = panelRect.gameObject.AddComponent<CanvasGroup>();
+
+		var vlg = panelRect.gameObject.AddComponent<VerticalLayoutGroup>();
+		vlg.padding = new RectOffset(18, 18, 10, 10);
+		vlg.spacing = 6f;
+		vlg.childAlignment = TextAnchor.MiddleCenter;
+		vlg.childControlWidth = true;
+		vlg.childControlHeight = true;
+		vlg.childForceExpandWidth = false;
+		vlg.childForceExpandHeight = false;
+
+		var fitter = panelRect.gameObject.AddComponent<ContentSizeFitter>();
+		fitter.horizontalFit = ContentSizeFitter.FitMode.PreferredSize;
+		fitter.verticalFit = ContentSizeFitter.FitMode.PreferredSize;
+
+		_statusPanel = panelRect.gameObject;
+
+		// Row 1: Invisible
+		_invisibleRow = CreateHudRow(panelRect, "InvisibleRow", OWUITheme.SignalCyan, out _invisibleStatusText);
+		AddChipSeparator(_invisibleRow.transform);
+		_invisibleExitKey = OWUIFactory.CreateKeyBadge(_invisibleRow.transform, Key.V, 24f);
+		_invisibleExitLabel = OWUIFactory.CreateText(_invisibleRow.transform, "ExitLabel", "", 19, OWUITheme.SoftWhite);
+
+		// Row 2: Spectate
+		_spectateRow = CreateHudRow(panelRect, "SpectateRow", OWUITheme.PrimaryAmber, out _spectateTargetText);
+		_spectateTargetText.color = OWUITheme.WarmGold;
+		AddChipSeparator(_spectateRow.transform);
+		_spectatePrevKey = OWUIFactory.CreateKeyBadge(_spectateRow.transform, Key.LeftArrow, 24f);
+		_spectateNextKey = OWUIFactory.CreateKeyBadge(_spectateRow.transform, Key.RightArrow, 24f);
+		_spectateSwitchLabel = OWUIFactory.CreateText(_spectateRow.transform, "SwitchLabel", "", 19, OWUITheme.SoftWhite);
+		AddChipSeparator(_spectateRow.transform);
+		_spectateViewKey = OWUIFactory.CreateKeyBadge(_spectateRow.transform, Key.T, 24f);
+		_spectateViewLabel = OWUIFactory.CreateText(_spectateRow.transform, "ViewLabel", "", 19, OWUITheme.SoftWhite);
+		AddChipSeparator(_spectateRow.transform);
+		_spectateExitKey = OWUIFactory.CreateKeyBadge(_spectateRow.transform, Key.B, 24f);
+		_spectateExitLabel = OWUIFactory.CreateText(_spectateRow.transform, "ExitLabel", "", 19, OWUITheme.SoftWhite);
+		AddChipSeparator(_spectateRow.transform);
+		_spectateHoldKey = OWUIFactory.CreateKeyBadge(_spectateRow.transform, Key.H, 24f);
+		_spectateHoldLabel = OWUIFactory.CreateText(_spectateRow.transform, "HoldLabel", "", 19, OWUITheme.SoftWhite);
+	}
+
+	private static GameObject CreateHudRow(Transform parent, string name, Color indicatorColor, out Text statusLabel)
+	{
+		var row = OWUIFactory.CreateRect(name, parent);
+		var hlg = row.gameObject.AddComponent<HorizontalLayoutGroup>();
+		hlg.spacing = 8f;
+		hlg.childAlignment = TextAnchor.MiddleCenter;
+		hlg.childControlWidth = true;
+		hlg.childControlHeight = true;
+		hlg.childForceExpandWidth = false;
+		hlg.childForceExpandHeight = false;
+
+		var dotRect = OWUIFactory.CreateRect("Indicator", row);
+		var dotLayout = dotRect.gameObject.AddComponent<LayoutElement>();
+		dotLayout.preferredWidth = 12f;
+		dotLayout.preferredHeight = 12f;
+		var dotImg = dotRect.gameObject.AddComponent<Image>();
+		dotImg.sprite = OWUIKeyIcons.DiamondSprite;
+		dotImg.color = indicatorColor;
+		dotImg.raycastTarget = false;
+
+		statusLabel = OWUIFactory.CreateText(row, "Status", "", 20, indicatorColor, TextAnchor.MiddleLeft, FontStyle.Bold);
+		return row.gameObject;
+	}
+
+	private static void AddChipSeparator(Transform parent)
+	{
+		var sep = OWUIFactory.CreateRect("Sep", parent);
+		var layout = sep.gameObject.AddComponent<LayoutElement>();
+		layout.preferredWidth = 1.5f;
+		layout.preferredHeight = 18f;
+		var img = sep.gameObject.AddComponent<Image>();
+		img.sprite = OWUIKeyIcons.SolidSprite;
+		img.color = new Color(OWUITheme.BorderSubtle.r, OWUITheme.BorderSubtle.g, OWUITheme.BorderSubtle.b, 0.65f);
+		img.raycastTarget = false;
+	}
+
+	private void BuildSignalBanner()
+	{
+		var rect = OWUIFactory.CreateFramedPanel(
+			_canvasObject.transform,
+			"FinaleSignalBanner",
+			OWUITheme.DialogueBackground,
+			OWUITheme.BorderNormal,
+			false,
+			out _,
+			out _);
+		rect.anchorMin = new Vector2(0.5f, 0f);
+		rect.anchorMax = new Vector2(0.5f, 0f);
+		rect.pivot = new Vector2(0.5f, 0.5f);
+		rect.anchoredPosition = new Vector2(0f, 228f);
+
+		_signalGroup = rect.gameObject.AddComponent<CanvasGroup>();
+
+		var hlg = rect.gameObject.AddComponent<HorizontalLayoutGroup>();
+		hlg.padding = new RectOffset(28, 28, 12, 12);
+		hlg.childAlignment = TextAnchor.MiddleCenter;
+		hlg.childControlWidth = true;
+		hlg.childControlHeight = true;
+		hlg.childForceExpandWidth = false;
+		hlg.childForceExpandHeight = false;
+
+		var fitter = rect.gameObject.AddComponent<ContentSizeFitter>();
+		fitter.horizontalFit = ContentSizeFitter.FitMode.PreferredSize;
+		fitter.verticalFit = ContentSizeFitter.FitMode.PreferredSize;
+
+		_signalText = OWUIFactory.CreateText(rect, "SignalText", "", 24, OWUITheme.WarmGold, TextAnchor.MiddleCenter);
+		var shadow = _signalText.gameObject.AddComponent<Shadow>();
+		shadow.effectColor = new Color(0f, 0f, 0f, 0.8f);
+		shadow.effectDistance = new Vector2(0f, -1.5f);
+
+		_signalPanel = rect.gameObject;
+	}
+
+	private void BuildDeathBanner()
+	{
+		var rect = OWUIFactory.CreateFramedPanel(
+			_canvasObject.transform,
+			"DeathWaitBanner",
+			OWUITheme.DialogueBackground,
+			OWUITheme.BorderNormal,
+			false,
+			out _,
+			out _);
+		rect.anchorMin = new Vector2(0.5f, 0.5f);
+		rect.anchorMax = new Vector2(0.5f, 0.5f);
+		rect.pivot = new Vector2(0.5f, 0.5f);
+		rect.anchoredPosition = new Vector2(0f, -210f);
+
+		var vlg = rect.gameObject.AddComponent<VerticalLayoutGroup>();
+		vlg.padding = new RectOffset(32, 32, 16, 16);
+		vlg.spacing = 6f;
+		vlg.childAlignment = TextAnchor.MiddleCenter;
+		vlg.childControlWidth = true;
+		vlg.childControlHeight = true;
+		vlg.childForceExpandWidth = false;
+		vlg.childForceExpandHeight = false;
+
+		var fitter = rect.gameObject.AddComponent<ContentSizeFitter>();
+		fitter.horizontalFit = ContentSizeFitter.FitMode.PreferredSize;
+		fitter.verticalFit = ContentSizeFitter.FitMode.PreferredSize;
+
+		_deathTitleText = OWUIFactory.CreateText(rect, "DeathTitle", "", 28, OWUITheme.SoftWhite, TextAnchor.MiddleCenter, FontStyle.Bold);
+		_deathSubText = OWUIFactory.CreateText(rect, "DeathSub", "", 22, OWUITheme.WarmGold, TextAnchor.MiddleCenter);
+
+		_deathPanel = rect.gameObject;
 	}
 }

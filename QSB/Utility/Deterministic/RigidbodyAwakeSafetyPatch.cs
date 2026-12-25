@@ -114,6 +114,27 @@ public class RigidbodyAwakeSafetyPatch : QSBPatch
 		{
 			// a finalizer must never throw
 		}
+		try
+		{
+			// Repair creates and enables this applier before the steps that can
+			// fail. It must not keep calling AddVelocityChange on a broken body.
+			if (body._offsetApplier != null)
+			{
+				body._offsetApplier.enabled = false;
+			}
+		}
+		catch
+		{
+			// a finalizer must never throw
+		}
+		try
+		{
+			CenterOfTheUniverse.UntrackRigidbody(body);
+		}
+		catch
+		{
+			// a finalizer must never throw
+		}
 	}
 
 	private static bool IsInitialized(OWRigidbody body)

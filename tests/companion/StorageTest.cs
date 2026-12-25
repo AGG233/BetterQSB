@@ -1,7 +1,9 @@
+using QSB;
 using QSB.Companion;
 using QSB.HelmetRadio;
 using QSB.TravelJournal;
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Web.Script.Serialization;
 using UnityEngine;
@@ -26,9 +28,19 @@ namespace QSB
 		public QSBCore Storage => this;
 		public QSBCore Manifest => this;
 		public string ModFolderPath => AppDomain.CurrentDomain.BaseDirectory;
-		private object _data;
-		public T Load<T>(string path) => (T)_data;
-		public void Save(object obj, string path) => _data = obj;
+		public static readonly Dictionary<string,string> Files = new();
+		public static readonly HashSet<string> Corrupt = new();
+		public T Load<T>(string path)
+		{
+			if (Corrupt.Contains(path)) throw new IOException("corrupt " + path);
+			if (!Files.TryGetValue(path, out var json)) return default;
+			return JsonUtility.FromJson<T>(json);
+		}
+		public void Save(object obj, string path)
+		{
+			Files[path] = JsonUtility.ToJson(obj);
+			Corrupt.Remove(path);
+		}
 	}
 }
 namespace UnityEngine
@@ -79,6 +91,12 @@ class StorageTest
 		Check(RadioHabituation.CountOf(e)==0,"independent adventure");
 		RadioHabituation.ResetSession();
 		CompanionSession.JourneyId = "trip1";
+		QSBCore.Corrupt.Add("RadioHabituation.json");
+		RadioHabituation.Register();
+		Check(RadioHabituation.CountOf(e)==35, "corrupted radio history recovers from backup");
+		Check(!QSBCore.Corrupt.Contains("RadioHabituation.json"), "radio primary restored after backup recovery");
+		RadioHabituation.ResetSession();
+		CompanionSession.JourneyId = "trip1";
 		RadioHabituation.Register();
 		Check(RadioHabituation.CountOf(e)==35, "radio history reload");
 
@@ -109,5 +127,23 @@ class StorageTest
 		Check(publication.Export(note,42)==null, "deleted note excluded");
 		Check(JournalWire.TryUnpack(JournalWire.Pack(note),out var copy,true) && !copy.LocalOwner &&
 			copy.Text=="" && copy.Deleted, "tombstone has no private text or ownership");
+
+		var merged = new Dictionary<string, JournalEntry>();
+		var honest = new JournalEntry { Id="shared", AuthorId=7, Version=1, Text="honest" };
+		Check(JournalWire.AddFinalCandidate(merged, honest), "first final author owns an id");
+		var forged = new JournalEntry { Id="shared", AuthorId=9, Version=int.MaxValue, Text="forged" };
+		Check(!JournalWire.AddFinalCandidate(merged, forged) && merged["shared"].AuthorId==7 && merged["shared"].Text=="honest",
+			"another author cannot replace a final id");
+		var newer = new JournalEntry { Id="shared", AuthorId=7, Version=2, Text="newer" };
+		Check(JournalWire.AddFinalCandidate(merged, newer) && merged["shared"].Version==2,
+			"same author may replace with a newer version");
+
+		var relay = new[]
+		{
+			new JournalEntry { Id="gone", AuthorId=8, Deleted=true },
+			new JournalEntry { Id="live", AuthorId=8 },
+			new JournalEntry { Id="other", AuthorId=9 }
+		};
+		Check(JournalWire.CountLiveShares(relay, 8)==1, "deleted tombstones do not consume share quota");
 	}
 }

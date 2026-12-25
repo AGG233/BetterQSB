@@ -14,10 +14,10 @@ class Run{
  static void Main(){
  Call("Start");
  var me=new PlayerInfo{IsLocalPlayer=true,Camera=Camera()}; me.TransformSync.Player=me;PlayerTransformSync.LocalInstance=me.TransformSync;Locator.local=Locator.active=me.Camera;
- var a=new PlayerInfo{Camera=Camera(),IsDead=true};var b=new PlayerInfo{Camera=Camera(),IsReady=false};
- QSBPlayerManager.PlayerList.AddRange(new[]{me,a,b});
- sm.StartSpectating();Check(!sm.IsSpectating,"no eligible targets");
- a.IsDead=false;OWInput.mode=InputMode.ShipCockpit; sm.StartSpectating();Check(!sm.IsSpectating&&me.Camera.enabled,"cockpit untouched");
+  var a=new PlayerInfo{Camera=Camera(),IsDead=true};var b=new PlayerInfo{Camera=Camera(),IsReady=false};
+  QSBPlayerManager.PlayerList.AddRange(new[]{me,a,b});
+  sm.StartSpectating();Check(!sm.IsSpectating,"no eligible targets");
+  a.IsDead=false;OWInput.mode=InputMode.ShipCockpit; sm.StartSpectating();Check(!sm.IsSpectating&&me.Camera.enabled,"cockpit untouched");
  OWInput.mode=InputMode.Character;Locator.active=Camera(); sm.StartSpectating();Check(!sm.IsSpectating,"special camera untouched");
  Locator.active=me.Camera; sm.StartSpectating();Check(sm.SpectateTarget==a && !me.Camera.enabled && QSBSpectateInput.blocked,"start with live target");
  Check(!SpectateManager.IsSpectateSwitch(Locator.active),"quantum callback restored after entering");
@@ -53,6 +53,12 @@ class Run{
  QSB.Companion.CompanionSession.Enabled=true;Call("Update");kb.buttons[3].wasPressedThisFrame=false;
  kb.buttons[4].isPressed=true;sm.StartSpectating();Call("Update");Check(sm.HoldToSpectate&&sm.IsSpectating,"hold mode active");
  QSB.Companion.CompanionSession.BlockShortcuts=true;kb.buttons[4].isPressed=false;Call("Update");
- Check(!sm.IsSpectating&&!QSBSpectateInput.blocked,"release while modal");
+  Check(!sm.IsSpectating&&!QSBSpectateInput.blocked,"release while modal");
+
+  QSB.Companion.CompanionSession.BlockShortcuts=false;OWInput.mode=InputMode.Character;Locator.active=me.Camera;a.IsDead=true;
+  var hidden=new PlayerInfo{Camera=Camera(),IsInvisible=true};QSBPlayerManager.PlayerList.Add(hidden);
+  sm.StartSpectating();Check(!sm.IsSpectating&&hidden.Camera.enabled,"invisible player is not a spectate target");
+  hidden.IsInvisible=false;sm.StartSpectating();Check(sm.IsSpectating&&sm.SpectateTarget==hidden,"visible player can be spectated");
+  sm.StopSpectating();QSBPlayerManager.PlayerList.Remove(hidden);
  }
 }

@@ -193,6 +193,11 @@ public class RespawnManager : MonoBehaviour, IAddComponentOnStart
 		{
 			_playersPendingRespawn.Add(player);
 		}
+		if (QSBPlayerManager.PlayerList.Count > 0
+			&& QSBPlayerManager.PlayerList.All(x => x.IsDead))
+		{
+			new EndLoopMessage().Send();
+		}
 	}
 
 	public void OnPlayerDeath(PlayerInfo player)

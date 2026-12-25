@@ -3,6 +3,7 @@ using QSB.Companion;
 using QSB.Inputs;
 using QSB.Player;
 using QSB.Spectate;
+using QSB.UI;
 using QSB.Utility;
 using System;
 using System.Collections.Generic;
@@ -52,6 +53,7 @@ public class HelmetRadioManager : MonoBehaviour, IAddComponentOnStart
 	private static bool _savedCursorVisible;
 	private static bool _hasSavedInput;
 	private static InputMode _savedInputMode;
+	private static bool _pauseLocked;
 	private static readonly Dictionary<uint, float> _lastSpoke = new();
 	private static readonly Dictionary<uint, VoicePlayback> _playbacks = new();
 	private static readonly Dictionary<uint, SequenceWindow> _hostDedup = new();
@@ -133,6 +135,8 @@ public class HelmetRadioManager : MonoBehaviour, IAddComponentOnStart
 	public static void ResetSession()
 	{
 		CloseMenuInternal(true, true);
+		RadioSettings.HideHud();
+		CommsHudHost.Reset();
 		RadioSettings.ClearPlayerMutes();
 		if (_playerHook)
 		{
@@ -180,6 +184,8 @@ public class HelmetRadioManager : MonoBehaviour, IAddComponentOnStart
 	{
 		ReleaseCapture();
 		CloseMenuInternal(true, true);
+		RadioSettings.DestroyUI();
+		CommsHudHost.Reset();
 		foreach (var playback in _playbacks.Values)
 		{
 			if (playback != null)
@@ -213,18 +219,6 @@ public class HelmetRadioManager : MonoBehaviour, IAddComponentOnStart
 		}
 	}
 
-	private void OnGUI()
-	{
-		if (_menuOpen)
-		{
-			RadioSettings.DrawPanel();
-		}
-		else
-		{
-			RadioSettings.DrawHud();
-		}
-	}
-
 	private void Update()
 	{
 		RadioSettings.EnsureLoaded();
@@ -239,6 +233,7 @@ public class HelmetRadioManager : MonoBehaviour, IAddComponentOnStart
 			if (!connected)
 			{
 				CloseMenuInternal(true, true);
+				RadioSettings.HideHud();
 				ReleaseAllPlaybacks();
 				ResetChannelState();
 				ResetCaptureBuffers();
@@ -249,6 +244,7 @@ public class HelmetRadioManager : MonoBehaviour, IAddComponentOnStart
 
 		if (!connected)
 		{
+			RadioSettings.HideHud();
 			ReleaseCapture();
 			_inputLevel = Mathf.MoveTowards(_inputLevel, 0f, deltaTime * 2f);
 			return;
@@ -296,6 +292,15 @@ public class HelmetRadioManager : MonoBehaviour, IAddComponentOnStart
 		}
 		UpdateCapture(now, deltaTime, keyboard, controls);
 		UpdatePlaybacks(now);
+
+		if (_menuOpen)
+		{
+			RadioSettings.TickPanel();
+		}
+		else
+		{
+			RadioSettings.TickHud();
+		}
 	}
 
 	private static bool IsConnected()
@@ -343,22 +348,52 @@ public class HelmetRadioManager : MonoBehaviour, IAddComponentOnStart
 		_hasSavedInput = true;
 		Cursor.lockState = CursorLockMode.None;
 		Cursor.visible = true;
+		if (!_pauseLocked)
+		{
+			try
+			{
+				Locator.GetPauseCommandListener()?.AddPauseCommandLock();
+				_pauseLocked = true;
+			}
+			catch
+			{
+			}
+		}
 		if (!OWInput.IsInputMode(InputMode.KeyboardInput))
 		{
 			OWInput.ChangeInputMode(InputMode.KeyboardInput);
 		}
+		OWUITheme.PlayOpenMenu();
+		RadioSettings.HideHud();
+		RadioSettings.ShowPanel();
 	}
 
 	private static void CloseMenuInternal(bool restoreInput, bool save)
 	{
+		var wasOpen = _menuOpen;
 		if (_menuOpen)
 		{
 			_menuOpen = false;
+			OWUITheme.PlayCloseMenu();
 		}
+
+		RadioSettings.HidePanel();
 
 		if (save)
 		{
 			RadioSettings.Save();
+		}
+
+		if (_pauseLocked)
+		{
+			_pauseLocked = false;
+			try
+			{
+				Locator.GetPauseCommandListener()?.RemovePauseCommandLock();
+			}
+			catch
+			{
+			}
 		}
 
 		if (_hasSavedInput)
@@ -376,6 +411,10 @@ public class HelmetRadioManager : MonoBehaviour, IAddComponentOnStart
 			Cursor.lockState = _savedCursorLock;
 			Cursor.visible = _savedCursorVisible;
 			_hasSavedCursor = false;
+		}
+		else if (wasOpen)
+		{
+			Cursor.visible = false;
 		}
 	}
 

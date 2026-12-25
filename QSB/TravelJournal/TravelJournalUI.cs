@@ -1,180 +1,246 @@
+using QSB.Inputs;
 using QSB.Spectate;
+using QSB.UI;
 using System;
 using System.Collections.Generic;
 using System.Linq;
 using UnityEngine;
+using UnityEngine.InputSystem;
+using UnityEngine.UI;
 
 namespace QSB.TravelJournal;
 
 public partial class TravelJournalManager
 {
-	private const float VirtualWidth = 1280f;
-	private const float VirtualHeight = 760f;
-
-	private Vector2 _listScroll;
-	private Vector2 _editScroll;
-	private Vector2 _memorialScroll;
 	private string _memorialSavedPath = "";
 	private string _memorialKey;
 	private string _memorialJourney;
 
-	private GUIStyle _labelStyle;
-	private GUIStyle _wrapStyle;
-	private GUIStyle _smallStyle;
-	private GUIStyle _titleStyle;
-	private GUIStyle _buttonStyle;
-	private GUIStyle _rowStyle;
-	private GUIStyle _fieldStyle;
-	private GUIStyle _boxStyle;
-	private GUIStyle _cardStyle;
-	private GUIStyle _toggleStyle;
-	private GUIStyle _selectedToggleStyle;
+	// Credits hint pill
+	private GameObject _creditsHintCanvas;
+	private OWUIKeyBadge _creditsHintBadge;
+	private Text _creditsHintText;
 
-	private void OnGUI()
+	// Editor modal
+	private GameObject _editorCanvas;
+	private GameObject _fallbackEventSystem;
+	private Text _editorTitle;
+	private Text _editorStatus;
+	private OWUIButtonRefs _newNoteBtn;
+	private OWUIButtonRefs _closeEditorBtn;
+	private Text _editorSummaryText;
+
+	private GameObject _creditsBar;
+	private Text _creditsBannerText;
+	private OWUIButtonRefs _publishAllBtn;
+	private OWUIButtonRefs _publishNoneBtn;
+
+	private OWUIScrollViewRefs _listScrollView;
+	private Text _listEmptyText;
+	private readonly List<JournalListRowUI> _listRows = new();
+
+	private GameObject _detailEmptyRoot;
+	private Text _detailEmptyText;
+	private GameObject _detailContentRoot;
+	private Text _authorText;
+	private Text _visibilityTagText;
+	private Text _metaLineText;
+	private Text _recordedTimeText;
+
+	private Text _visibilityHeaderLabel;
+	private OWUIButtonRefs _inMemorialBtn;
+	private OWUIButtonRefs _companionsVisBtn;
+	private OWUIButtonRefs _privateVisBtn;
+	private Text _visibilityHelpText;
+
+	private OWUIScrollViewRefs _editorScrollView;
+	private InputField _noteInputField;
+	private LayoutElement _noteInputLayout;
+	private Text _readonlyBodyText;
+
+	private Text _footerInfoText;
+	private OWUIButtonRefs _deleteBtn;
+	private OWUIKeyBadge _escFooterBadge;
+	private Text _escFooterText;
+
+	private string _boundEntryId;
+	private bool _syncingInput;
+
+	// Memorial modal
+	private GameObject _memorialCanvas;
+	private Text _memorialTitle;
+	private Text _memorialSubtitle;
+	private OWUIScrollViewRefs _memorialScrollView;
+	private Text _memorialWaitingText;
+	private readonly List<MemorialCardUI> _memorialCards = new();
+	private Text _memorialCountText;
+	private Text _memorialSavedText;
+	private OWUIButtonRefs _saveMemorialBtn;
+	private OWUIButtonRefs _continueMemorialBtn;
+
+	private sealed class JournalListRowUI
 	{
-		if (Instance != this)
+		public OWUIButtonRefs Button;
+		public Text TitleText;
+		public Text MetaText;
+	}
+
+	private sealed class MemorialCardUI
+	{
+		public GameObject Root;
+		public Text HeaderText;
+		public Text MetaText;
+		public Text BodyText;
+	}
+
+	private void TickJournalUI()
+	{
+		var showCreditsHint = !_memorialShowing && !IsOpen
+			&& LoadManager.GetCurrentScene() == OWScene.Credits_Final
+			&& Companion.CompanionSession.Enabled && _sessionBound;
+
+		UpdateCreditsHintUI(showCreditsHint);
+
+		if (_memorialShowing)
 		{
+			HideEditorUI();
+			RefreshMemorialUI();
 			return;
 		}
-		if (!_memorialShowing && !IsOpen)
+
+		HideMemorialUI();
+
+		if (IsOpen)
 		{
-			if (LoadManager.GetCurrentScene() == OWScene.Credits_Final && Companion.CompanionSession.Enabled && _sessionBound)
+			if (Keyboard.current != null && Keyboard.current[Key.Escape].wasPressedThisFrame)
 			{
-				EnsureStyles();
-				var hotkey = Inputs.CompanionKeys.Get(UnityEngine.InputSystem.Key.N);
-				var hint = TravelJournalText.L($"[{hotkey}] Choose journal entries to share", $"[{hotkey}] 选择公开哪些旅行笔记");
-				GUI.Label(new Rect(24, Screen.height - 56, 420, 40), hint, _smallStyle);
+				CloseJournalInternal();
+				return;
 			}
-			return;
+			RefreshEditorUI(forceScrollReset: false);
 		}
-
-		EnsureStyles();
-		var previousMatrix = GUI.matrix;
-		var previousColor = GUI.color;
-		try
+		else
 		{
-			GUI.color = new Color(0f, 0f, 0f, 0.58f);
-			GUI.DrawTexture(new Rect(0f, 0f, Screen.width, Screen.height), Texture2D.whiteTexture);
-			GUI.color = Color.white;
-
-			var scale = Mathf.Max(0.5f, Mathf.Min(Screen.width / VirtualWidth, Screen.height / VirtualHeight));
-			var offsetX = (Screen.width - VirtualWidth * scale) * 0.5f;
-			var offsetY = (Screen.height - VirtualHeight * scale) * 0.5f;
-			GUI.matrix = Matrix4x4.TRS(new Vector3(offsetX, offsetY, 0f), Quaternion.identity, new Vector3(scale, scale, 1f));
-
-			if (_memorialShowing)
-			{
-				DrawMemorial();
-			}
-			else if (IsOpen)
-			{
-				DrawEditor();
-			}
-		}
-		finally
-		{
-			GUI.matrix = previousMatrix;
-			GUI.color = previousColor;
-			GUI.backgroundColor = Color.white;
-			GUI.enabled = true;
+			HideEditorUI();
 		}
 	}
 
-	private void EnsureStyles()
+	private bool IsTextInputFocused() => _noteInputField != null && _noteInputField.isFocused;
+
+	private void ClearTextFocus()
 	{
-		if (_labelStyle != null)
+		if (_noteInputField != null && _noteInputField.isFocused)
 		{
-			return;
-		}
-
-		Font font = null;
-		try
-		{
-			font = TextTranslation.GetFont(true);
-		}
-		catch (Exception)
-		{
-			font = null;
-		}
-		if (font == null)
-		{
-			try
-			{
-				font = Font.CreateDynamicFontFromOSFont(new[]
-				{
-					"Noto Sans CJK SC", "Noto Sans SC", "Source Han Sans SC",
-					"WenQuanYi Micro Hei", "WenQuanYi Zen Hei", "Microsoft YaHei",
-					"SimHei", "PingFang SC", "Arial Unicode MS", "Arial"
-				}, 17);
-			}
-			catch (Exception)
-			{
-				font = null;
-			}
-		}
-
-		_labelStyle = new GUIStyle(GUI.skin.label)
-		{
-			fontSize = 17,
-			wordWrap = false,
-			richText = false,
-			normal = { textColor = new Color(0.93f, 0.95f, 1f) }
-		};
-		_wrapStyle = new GUIStyle(_labelStyle) { wordWrap = true, fontSize = 17 };
-		_smallStyle = new GUIStyle(_labelStyle) { fontSize = 14, wordWrap = true, normal = { textColor = new Color(0.74f, 0.8f, 0.9f) } };
-		_titleStyle = new GUIStyle(_labelStyle) { fontSize = 28, fontStyle = FontStyle.Bold, normal = { textColor = Color.white } };
-		_buttonStyle = new GUIStyle(GUI.skin.button)
-		{
-			fontSize = 16,
-			wordWrap = false,
-			richText = false,
-			padding = new RectOffset(12, 12, 7, 7)
-		};
-		_rowStyle = new GUIStyle(_buttonStyle)
-		{
-			wordWrap = true,
-			alignment = TextAnchor.UpperLeft,
-			fontSize = 15,
-			padding = new RectOffset(12, 10, 7, 7)
-		};
-		_fieldStyle = new GUIStyle(GUI.skin.textArea)
-		{
-			fontSize = 17,
-			wordWrap = true,
-			richText = false,
-			padding = new RectOffset(12, 12, 10, 10)
-		};
-		_boxStyle = new GUIStyle(GUI.skin.box);
-		_cardStyle = new GUIStyle(GUI.skin.box);
-		_toggleStyle = new GUIStyle(GUI.skin.toggle)
-		{
-			fontSize = 16,
-			richText = false
-		};
-		_selectedToggleStyle = new GUIStyle(_toggleStyle)
-		{
-			fontStyle = FontStyle.Bold,
-			normal = { textColor = new Color(1f, 0.86f, 0.48f) }
-		};
-		if (font != null)
-		{
-			_labelStyle.font = font;
-			_wrapStyle.font = font;
-			_smallStyle.font = font;
-			_titleStyle.font = font;
-			_buttonStyle.font = font;
-			_rowStyle.font = font;
-			_fieldStyle.font = font;
-			_toggleStyle.font = font;
-			_selectedToggleStyle.font = font;
+			_noteInputField.DeactivateInputField();
 		}
 	}
 
-	private void DrawBackdrop()
+	private void ResetEditorScroll()
 	{
-		GUI.color = new Color(0.035f, 0.05f, 0.085f, 0.97f);
-		GUI.DrawTexture(new Rect(0f, 0f, VirtualWidth, VirtualHeight), Texture2D.whiteTexture);
-		GUI.color = Color.white;
+		if (_editorScrollView?.ScrollRect != null)
+		{
+			_editorScrollView.ScrollRect.verticalNormalizedPosition = 1f;
+		}
+	}
+
+	private void ResetMemorialScroll()
+	{
+		if (_memorialScrollView?.ScrollRect != null)
+		{
+			_memorialScrollView.ScrollRect.verticalNormalizedPosition = 1f;
+		}
+	}
+
+	private void HideEditorUI()
+	{
+		if (_editorCanvas != null)
+		{
+			_editorCanvas.SetActive(false);
+		}
+		ReleaseFallbackEventSystemIfUnused();
+	}
+
+	private void HideMemorialUI()
+	{
+		if (_memorialCanvas != null)
+		{
+			_memorialCanvas.SetActive(false);
+		}
+		ReleaseFallbackEventSystemIfUnused();
+	}
+
+	private void ReleaseFallbackEventSystemIfUnused()
+	{
+		var editorActive = _editorCanvas != null && _editorCanvas.activeSelf;
+		var memorialActive = _memorialCanvas != null && _memorialCanvas.activeSelf;
+		if (!editorActive && !memorialActive && _fallbackEventSystem != null)
+		{
+			Destroy(_fallbackEventSystem);
+			_fallbackEventSystem = null;
+		}
+	}
+
+	private void DestroyJournalUI()
+	{
+		if (_creditsHintCanvas != null) { Destroy(_creditsHintCanvas); _creditsHintCanvas = null; }
+		if (_editorCanvas != null) { Destroy(_editorCanvas); _editorCanvas = null; }
+		if (_memorialCanvas != null) { Destroy(_memorialCanvas); _memorialCanvas = null; }
+		if (_fallbackEventSystem != null) { Destroy(_fallbackEventSystem); _fallbackEventSystem = null; }
+		_listRows.Clear();
+		_memorialCards.Clear();
+		_boundEntryId = null;
+	}
+
+	private void UpdateCreditsHintUI(bool visible)
+	{
+		if (!visible)
+		{
+			if (_creditsHintCanvas != null)
+			{
+				_creditsHintCanvas.SetActive(false);
+			}
+			return;
+		}
+
+		if (_creditsHintCanvas == null)
+		{
+			_creditsHintCanvas = OWUIFactory.CreateCanvas("QSB_CreditsJournalHint", 60, false, out _);
+			_creditsHintCanvas.transform.SetParent(transform, false);
+
+			var pill = OWUIFactory.CreateFramedPanel(
+				_creditsHintCanvas.transform,
+				"HintPill",
+				OWUITheme.HudBackground,
+				OWUITheme.BorderNormal,
+				false,
+				out _,
+				out _);
+			pill.anchorMin = Vector2.zero;
+			pill.anchorMax = Vector2.zero;
+			pill.pivot = Vector2.zero;
+			pill.anchoredPosition = new Vector2(28f, 28f);
+
+			var hlg = pill.gameObject.AddComponent<HorizontalLayoutGroup>();
+			hlg.padding = new RectOffset(14, 16, 8, 8);
+			hlg.spacing = 10f;
+			hlg.childAlignment = TextAnchor.MiddleLeft;
+			hlg.childControlWidth = true;
+			hlg.childControlHeight = true;
+			hlg.childForceExpandWidth = false;
+			hlg.childForceExpandHeight = false;
+
+			var fitter = pill.gameObject.AddComponent<ContentSizeFitter>();
+			fitter.horizontalFit = ContentSizeFitter.FitMode.PreferredSize;
+			fitter.verticalFit = ContentSizeFitter.FitMode.PreferredSize;
+
+			_creditsHintBadge = OWUIFactory.CreateKeyBadge(pill, CompanionKeys.Get(Key.N), 24f);
+			_creditsHintText = OWUIFactory.CreateText(pill, "HintText", "", 19, OWUITheme.WarmGold);
+		}
+
+		_creditsHintCanvas.SetActive(true);
+		_creditsHintBadge.SetKey(CompanionKeys.Get(Key.N));
+		_creditsHintText.text = TravelJournalText.L("Choose journal entries to share", "选择公开哪些旅行笔记");
+		OWUIFactory.RefreshTextFont(_creditsHintText);
 	}
 
 	private static string Snippet(JournalEntry entry)
@@ -201,76 +267,6 @@ public partial class TravelJournalManager
 		foreach (var note in _entries) _publication.Select(note, publish);
 	}
 
-	private void DrawEditor()
-	{
-		var e = Event.current;
-		if (e.type == EventType.KeyDown && e.keyCode == KeyCode.Escape)
-		{
-			e.Use();
-			CloseJournalInternal();
-			return;
-		}
-
-		DrawBackdrop();
-		var credits = LoadManager.GetCurrentScene() == OWScene.Credits_Final;
-		var spectating = SpectateManager.Instance != null && SpectateManager.Instance.IsSpectating;
-
-		GUI.Label(new Rect(56f, 34f, 420f, 40f), TravelJournalText.L("Travel Journal", "旅行笔记"), _titleStyle);
-
-		var status = _synced
-			? TravelJournalText.L("Synced with companions", "已与陪玩同伴同步")
-			: TravelJournalText.L("Local / syncing", "本地 / 同步中");
-		if (spectating)
-		{
-			status += TravelJournalText.L("   ·   spectating", "   ·   观战中");
-		}
-		GUI.Label(new Rect(430f, 42f, 520f, 26f), status, _smallStyle);
-
-		if (GUI.Button(new Rect(1000f, 38f, 150f, 36f), TravelJournalText.L("New Note", "新建笔记"), _buttonStyle))
-		{
-			CreateNewEntry();
-		}
-		if (GUI.Button(new Rect(1162f, 38f, 62f, 36f), "X", _buttonStyle))
-		{
-			CloseJournalInternal();
-			return;
-		}
-
-		var ownCount = _entries.Count(x => x != null && !x.Deleted && x.LocalOwner);
-		var totalCount = _entries.Count(x => x != null && !x.Deleted);
-		GUI.Label(new Rect(56f, 84f, 1140f, 22f),
-			TravelJournalText.L(
-				$"My notes: {ownCount}   ·   Visible notes: {totalCount}   ·   Private by default. Only the author can edit or delete.",
-				$"我的笔记：{ownCount}   ·   可见笔记：{totalCount}   ·   默认私密，只有作者能编辑或删除。"),
-			_smallStyle);
-
-		if (credits)
-		{
-			GUI.color = new Color(1f, 0.84f, 0.5f);
-			GUI.Label(new Rect(56f, 106f, 875f, 24f),
-				TravelJournalText.L(
-					"Select notes for the memorial. You can change your choices until the credits end.",
-					"字幕结束时，只有勾选「收入纪念册」的笔记才会向全队公开。"),
-				_smallStyle);
-			GUI.color = Color.white;
-		}
-
-		if (credits)
-		{
-			if (GUI.Button(new Rect(950, 100, 130, 34), TravelJournalText.L("Publish all", "全部公开"), _buttonStyle))
-				SetAllPublic(true);
-			if (GUI.Button(new Rect(1090, 100, 130, 34), TravelJournalText.L("Publish none", "取消全部公开"), _buttonStyle))
-				SetAllPublic(false);
-		}
-		var listTop = credits ? 136f : 112f;
-		DrawEntryList(new Rect(56f, listTop, 372f, 706f - listTop));
-		DrawEntryEditor(new Rect(448f, listTop, 776f, 706f - listTop));
-
-		GUI.Label(new Rect(56f, 720f, 900f, 24f),
-			TravelJournalText.L("Esc to close   ·   Also available while spectating", "Esc 关闭   ·   观战时也可编辑"),
-			_smallStyle);
-	}
-
 	private List<JournalEntry> VisibleEntriesForList()
 	{
 		return _entries
@@ -282,236 +278,775 @@ public partial class TravelJournalManager
 			.ToList();
 	}
 
-	private void DrawEntryList(Rect view)
+	#region Journal Editor UI
+
+	private void RefreshEditorUI(bool forceScrollReset)
 	{
-		var entries = VisibleEntriesForList();
-		GUI.Box(view, GUIContent.none, _boxStyle);
-		if (entries.Count == 0)
+		EnsureEditorBuilt();
+		if (_fallbackEventSystem == null)
 		{
-			GUI.Label(new Rect(view.x + 16f, view.y + 16f, view.width - 32f, 60f),
-				TravelJournalText.L("No notes yet. Select New Note to record this moment.", "还没有笔记。点击“新建笔记”记下此刻。"),
-				_smallStyle);
-			return;
+			_fallbackEventSystem = OWUIFactory.EnsureFallbackEventSystemIfMissing();
+		}
+		_editorCanvas.SetActive(true);
+		if (forceScrollReset)
+		{
+			ResetEditorScroll();
 		}
 
-		var inner = new Rect(view.x + 8f, view.y + 8f, view.width - 16f, view.height - 16f);
-		var rowHeight = 68f;
-		var content = new Rect(0f, 0f, inner.width - 18f, entries.Count * (rowHeight + 6f) + 4f);
-		_listScroll = GUI.BeginScrollView(inner, _listScroll, content, false, true);
-		var y = 0f;
-		foreach (var entry in entries)
+		var credits = LoadManager.GetCurrentScene() == OWScene.Credits_Final;
+		var spectating = SpectateManager.Instance != null && SpectateManager.Instance.IsSpectating;
+
+		_editorTitle.text = TravelJournalText.L("Travel Journal", "旅行笔记");
+		OWUIFactory.RefreshTextFont(_editorTitle);
+
+		var status = _synced
+			? TravelJournalText.L("Synced with companions", "已与陪玩同伴同步")
+			: TravelJournalText.L("Local / syncing", "本地 / 同步中");
+		if (spectating)
 		{
-			var selected = entry.Id == _selectedId;
-			var label = $"{Snippet(entry)}\n{TravelJournalText.AuthorLabel(entry)}  ·  {TravelJournalText.LoopLabel(entry.LoopCount)}  ·  {TravelJournalText.TagLabel(entry.Visibility)}";
-			GUI.backgroundColor = selected
-				? new Color(0.42f, 0.62f, 0.98f, 1f)
-				: (entry.LocalOwner ? new Color(0.55f, 0.62f, 0.74f, 1f) : new Color(0.44f, 0.48f, 0.56f, 1f));
-			if (GUI.Button(new Rect(0f, y, content.width, rowHeight), label, _rowStyle))
-			{
-				CommitDirtyText();
-				_selectedId = entry.Id;
-				_editScroll = Vector2.zero;
-				_deleteConfirmId = null;
-				GUIUtility.keyboardControl = 0;
-			}
-			GUI.backgroundColor = Color.white;
-			y += rowHeight + 6f;
+			status += TravelJournalText.L("   ·   spectating", "   ·   观战中");
 		}
-		GUI.EndScrollView();
+		_editorStatus.text = status;
+		_editorStatus.color = _synced ? OWUITheme.LiveGreen : OWUITheme.WarmGold;
+		OWUIFactory.RefreshTextFont(_editorStatus);
+
+		_newNoteBtn.Label.text = TravelJournalText.L("New Note", "新建笔记");
+		OWUIFactory.RefreshTextFont(_newNoteBtn.Label);
+		_closeEditorBtn.Label.text = TravelJournalText.L("Close", "关闭");
+		OWUIFactory.RefreshTextFont(_closeEditorBtn.Label);
+
+		var ownCount = _entries.Count(x => x != null && !x.Deleted && x.LocalOwner);
+		var totalCount = _entries.Count(x => x != null && !x.Deleted);
+		_editorSummaryText.text = TravelJournalText.L(
+			$"My notes: {ownCount}   ·   Visible notes: {totalCount}   ·   Private by default. Only the author can edit or delete.",
+			$"我的笔记：{ownCount}   ·   可见笔记：{totalCount}   ·   默认私密，只有作者能编辑或删除。");
+		OWUIFactory.RefreshTextFont(_editorSummaryText);
+
+		_creditsBar.SetActive(credits);
+		if (credits)
+		{
+			_creditsBannerText.text = TravelJournalText.L(
+				"Select notes for the memorial. You can change your choices until the credits end.",
+				"字幕结束时，只有勾选「收入纪念册」的笔记才会向全队公开。");
+			OWUIFactory.RefreshTextFont(_creditsBannerText);
+
+			_publishAllBtn.Label.text = TravelJournalText.L("Publish all", "全部公开");
+			OWUIFactory.RefreshTextFont(_publishAllBtn.Label);
+			_publishNoneBtn.Label.text = TravelJournalText.L("Publish none", "取消全部公开");
+			OWUIFactory.RefreshTextFont(_publishNoneBtn.Label);
+		}
+
+		RefreshEntryListUI();
+		RefreshEntryDetailUI(credits);
+
+		_escFooterBadge.SetKey(Key.Escape);
+		_escFooterText.text = TravelJournalText.L("Close   ·   Also available while spectating", "关闭   ·   观战时也可编辑");
+		OWUIFactory.RefreshTextFont(_escFooterText);
 	}
 
-	private void DrawEntryEditor(Rect rect)
+	private void RefreshEntryListUI()
 	{
-		GUI.Box(rect, GUIContent.none, _boxStyle);
+		var entries = VisibleEntriesForList();
+		_listEmptyText.gameObject.SetActive(entries.Count == 0);
+		if (entries.Count == 0)
+		{
+			_listEmptyText.text = TravelJournalText.L(
+				"No notes yet. Select New Note to record this moment.",
+				"还没有笔记。点击“新建笔记”记下此刻。");
+			OWUIFactory.RefreshTextFont(_listEmptyText);
+		}
+
+		while (_listRows.Count < entries.Count)
+		{
+			_listRows.Add(CreateJournalListRow());
+		}
+
+		for (var i = 0; i < _listRows.Count; i++)
+		{
+			var row = _listRows[i];
+			if (i >= entries.Count)
+			{
+				row.Button.Rect.gameObject.SetActive(false);
+				continue;
+			}
+
+			var entry = entries[i];
+			var selected = entry.Id == _selectedId;
+			row.Button.Rect.gameObject.SetActive(true);
+			row.Button.Visual.SetActiveState(selected);
+
+			row.TitleText.text = Snippet(entry);
+			row.TitleText.color = selected
+				? OWUITheme.WarmGold
+				: (entry.LocalOwner ? OWUITheme.SoftWhite : OWUITheme.SignalCyan);
+			OWUIFactory.RefreshTextFont(row.TitleText);
+
+			row.MetaText.text = $"{TravelJournalText.AuthorLabel(entry)} · {TravelJournalText.LoopLabel(entry.LoopCount)} · {TravelJournalText.TagLabel(entry.Visibility)}";
+			row.MetaText.color = selected ? OWUITheme.SoftWhite : OWUITheme.MutedText;
+			OWUIFactory.RefreshTextFont(row.MetaText);
+
+			var capturedId = entry.Id;
+			row.Button.Button.onClick.RemoveAllListeners();
+			row.Button.Button.onClick.AddListener(() =>
+			{
+				CommitDirtyText();
+				_selectedId = capturedId;
+				_deleteConfirmId = null;
+				_deleteConfirmAt = 0f;
+				ClearTextFocus();
+				ResetEditorScroll();
+				RefreshEditorUI(forceScrollReset: false);
+			});
+		}
+	}
+
+	private void RefreshEntryDetailUI(bool credits)
+	{
 		var entry = FindEntry(_selectedId);
 		if (entry == null || entry.Deleted)
 		{
-			GUI.Label(new Rect(rect.x + 24f, rect.y + 24f, rect.width - 48f, 80f),
-				TravelJournalText.L(
-					"Select a note on the left or create a new one.\nLoop number, time, location, spectate target and author are recorded automatically.",
-					"在左侧选择笔记，或新建一条。\n循环编号、时间、地点、观战目标与作者会自动记录。"),
-				_wrapStyle);
+			_detailEmptyRoot.SetActive(true);
+			_detailContentRoot.SetActive(false);
+			_detailEmptyText.text = TravelJournalText.L(
+				"Select a note on the left or create a new one.\nLoop number, time, location, spectate target and author are recorded automatically.",
+				"在左侧选择笔记，或新建一条。\n循环编号、时间、地点、观战目标与作者会自动记录。");
+			OWUIFactory.RefreshTextFont(_detailEmptyText);
+			_boundEntryId = null;
 			return;
 		}
 
+		_detailEmptyRoot.SetActive(false);
+		_detailContentRoot.SetActive(true);
+
 		var own = entry.LocalOwner;
-		var x = rect.x + 22f;
-		var width = rect.width - 44f;
-		var y = rect.y + 16f;
-
-		var authorText = TravelJournalText.AuthorLabel(entry) +
+		_authorText.text = TravelJournalText.AuthorLabel(entry) +
 			(own ? TravelJournalText.L("  (me)", "  （我）") : TravelJournalText.L("  (companion)", "  （陪玩同伴）"));
-		GUI.Label(new Rect(x, y, width - 120f, 28f), authorText, _labelStyle);
-		GUI.Label(new Rect(x + width - 116f, y + 2f, 116f, 24f), TravelJournalText.TagLabel(entry.Visibility), _smallStyle);
-		y += 30f;
+		_authorText.color = own ? OWUITheme.WarmGold : OWUITheme.SignalCyan;
+		OWUIFactory.RefreshTextFont(_authorText);
 
-		GUI.Label(new Rect(x, y, width, 24f), TravelJournalText.MetaLine(entry), _smallStyle);
-		y += 28f;
+		_visibilityTagText.text = TravelJournalText.TagLabel(entry.Visibility);
+		_visibilityTagText.color = entry.Visibility == JournalVisibility.All ? OWUITheme.PrimaryAmber : OWUITheme.MutedText;
+		OWUIFactory.RefreshTextFont(_visibilityTagText);
+
+		_metaLineText.text = TravelJournalText.MetaLine(entry);
+		OWUIFactory.RefreshTextFont(_metaLineText);
 
 		var created = TravelJournalText.FormatSavedTime(entry.CreatedTicks);
+		_recordedTimeText.gameObject.SetActive(!string.IsNullOrEmpty(created));
 		if (!string.IsNullOrEmpty(created))
 		{
-			GUI.Label(new Rect(x, y, width, 22f),
-				TravelJournalText.L("Recorded: " + created, "记录于：" + created), _smallStyle);
-			y += 24f;
+			_recordedTimeText.text = TravelJournalText.L("Recorded: " + created, "记录于：" + created);
+			OWUIFactory.RefreshTextFont(_recordedTimeText);
 		}
 
-		GUI.enabled = own;
-		GUI.Label(new Rect(x, y + 5f, 88f, 26f),
-			TravelJournalText.L("Visibility", "可见范围"), _smallStyle);
-		var toggleX = x + 92f;
-		if (LoadManager.GetCurrentScene() == OWScene.Credits_Final)
+		_visibilityHeaderLabel.text = TravelJournalText.L("Visibility", "可见范围");
+		OWUIFactory.RefreshTextFont(_visibilityHeaderLabel);
+
+		_inMemorialBtn.Rect.gameObject.SetActive(credits);
+		if (credits)
 		{
-			var selected = _publication.Includes(entry);
-			var publish = GUI.Toggle(new Rect(toggleX, y, 172f, 28f), selected,
-				TravelJournalText.L("In memorial", "收入纪念册"), selected ? _selectedToggleStyle : _toggleStyle);
-			if (publish != selected) _publication.Select(entry, publish);
-			toggleX += 178f;
+			var inMem = _publication.Includes(entry);
+			_inMemorialBtn.Label.text = TravelJournalText.L("In memorial", "收入纪念册");
+			OWUIFactory.RefreshTextFont(_inMemorialBtn.Label);
+			_inMemorialBtn.Button.interactable = own;
+			_inMemorialBtn.Visual.SetActiveState(inMem);
 		}
-		var allChecked = GUI.Toggle(new Rect(toggleX, y, 108f, 28f), entry.Visibility == JournalVisibility.All,
-			TravelJournalText.L("Companions", "陪玩共享"), entry.Visibility == JournalVisibility.All ? _selectedToggleStyle : _toggleStyle);
-		if (allChecked && entry.Visibility != JournalVisibility.All)
-		{
-			SetEntryVisibility(entry, JournalVisibility.All);
-		}
-		toggleX += 112f;
-		var privateChecked = GUI.Toggle(new Rect(toggleX, y, 108f, 28f), entry.Visibility == JournalVisibility.Private,
-			TravelJournalText.L("Private", "私密"), entry.Visibility == JournalVisibility.Private ? _selectedToggleStyle : _toggleStyle);
-		if (privateChecked && entry.Visibility != JournalVisibility.Private)
-		{
-			SetEntryVisibility(entry, JournalVisibility.Private);
-		}
-		GUI.enabled = true;
-		y += 32f;
 
-		GUI.Label(new Rect(x, y, width, 40f),
-			TravelJournalText.L(
-				"Live sharing applies only to companions. Select memorial notes separately during credits.",
-				"陪玩共享只对同房间的陪玩者生效。字幕期间可单独勾选要收入纪念册的笔记。"),
-			_smallStyle);
-		y += 44f;
+		_companionsVisBtn.Label.text = TravelJournalText.L("Companions", "陪玩共享");
+		OWUIFactory.RefreshTextFont(_companionsVisBtn.Label);
+		_companionsVisBtn.Button.interactable = own;
+		_companionsVisBtn.Visual.SetActiveState(entry.Visibility == JournalVisibility.All);
 
-		var footerHeight = 44f;
-		var editHeight = Mathf.Max(160f, rect.yMax - y - footerHeight - 14f);
-		var viewRect = new Rect(x, y, width, editHeight);
+		_privateVisBtn.Label.text = TravelJournalText.L("Private", "私密");
+		OWUIFactory.RefreshTextFont(_privateVisBtn.Label);
+		_privateVisBtn.Button.interactable = own;
+		_privateVisBtn.Visual.SetActiveState(entry.Visibility == JournalVisibility.Private);
 
+		_visibilityHelpText.text = TravelJournalText.L(
+			"Live sharing applies only to companions. Select memorial notes separately during credits.",
+			"陪玩共享只对同房间的陪玩者生效。字幕期间可单独勾选要收入纪念册的笔记。");
+		OWUIFactory.RefreshTextFont(_visibilityHelpText);
+
+		_noteInputField.gameObject.SetActive(own);
+		_readonlyBodyText.gameObject.SetActive(!own);
+
+		var textValue = entry.Text ?? "";
 		if (own)
 		{
-			var textValue = entry.Text ?? "";
-			var calcHeight = Mathf.Max(editHeight - 20f, _fieldStyle.CalcHeight(new GUIContent(textValue), width - 42f) + 24f);
-			var content = new Rect(0f, 0f, width - 20f, calcHeight);
-			_editScroll = GUI.BeginScrollView(viewRect, _editScroll, content, false, true);
-			var newText = GUI.TextArea(new Rect(0f, 0f, content.width - 4f, calcHeight), textValue, JournalLimits.MaxTextLength, _fieldStyle);
-			if (newText != textValue)
+			if (_boundEntryId != entry.Id || (!_noteInputField.isFocused && _noteInputField.text != textValue))
 			{
-				entry.Text = newText;
-				MarkTextDirty(entry);
+				_syncingInput = true;
+				_noteInputField.SetTextWithoutNotify(textValue);
+				_syncingInput = false;
+				_boundEntryId = entry.Id;
 			}
-			GUI.EndScrollView();
+			OWUIFactory.RefreshTextFont(_noteInputField.textComponent);
+			OWUIFactory.RefreshTextFont(_noteInputField.placeholder as Text);
+			UpdateEditableBodyHeight();
 		}
 		else
 		{
-			var textValue = entry.Text ?? "";
-			var calcHeight = Mathf.Max(editHeight - 20f, _wrapStyle.CalcHeight(new GUIContent(textValue), width - 42f) + 24f);
-			var content = new Rect(0f, 0f, width - 20f, calcHeight);
-			_editScroll = GUI.BeginScrollView(viewRect, _editScroll, content, false, true);
-			GUI.Label(new Rect(6f, 4f, content.width - 12f, calcHeight - 8f), textValue, _wrapStyle);
-			GUI.EndScrollView();
+			_boundEntryId = entry.Id;
+			_readonlyBodyText.text = textValue;
+			OWUIFactory.RefreshTextFont(_readonlyBodyText);
 		}
 
-		var footerY = rect.yMax - 40f;
+		_deleteBtn.Rect.gameObject.SetActive(own);
 		if (own)
 		{
-			var deleteRect = new Rect(rect.xMax - 190f, footerY, 168f, 32f);
+			var confirming = _deleteConfirmId == entry.Id && Time.unscaledTime < _deleteConfirmAt + 3f;
+			_deleteBtn.Label.text = confirming
+				? TravelJournalText.L("Delete this note?", "确认删除？")
+				: TravelJournalText.L("Delete note", "删除笔记");
+			OWUIFactory.RefreshTextFont(_deleteBtn.Label);
+			_deleteBtn.Visual.SetActiveState(false, danger: confirming);
+
+			_footerInfoText.text = TravelJournalText.L(
+				$"{textValue.Length} / {JournalLimits.MaxTextLength} characters",
+				$"{textValue.Length} / {JournalLimits.MaxTextLength} 字");
+			OWUIFactory.RefreshTextFont(_footerInfoText);
+		}
+		else
+		{
+			_footerInfoText.text = TravelJournalText.L(
+				"Read-only: only the author can edit or delete this note.",
+				"只读：只有作者可以编辑或删除这条笔记。");
+			OWUIFactory.RefreshTextFont(_footerInfoText);
+		}
+	}
+
+	private void UpdateEditableBodyHeight()
+	{
+		if (_noteInputLayout == null || _noteInputField == null || _editorScrollView?.Viewport == null)
+		{
+			return;
+		}
+		var viewportHeight = Mathf.Max(220f, _editorScrollView.Viewport.rect.height);
+		var preferred = _noteInputField.textComponent.preferredHeight + 32f;
+		_noteInputLayout.minHeight = viewportHeight;
+		_noteInputLayout.preferredHeight = Mathf.Max(viewportHeight, preferred);
+	}
+
+	private JournalListRowUI CreateJournalListRow()
+	{
+		var btn = OWUIFactory.CreateButton(
+			_listScrollView.Content,
+			"EntryRow",
+			"",
+			null,
+			19,
+			secondary: true,
+			playToggleSound: true,
+			alignment: TextAnchor.UpperLeft,
+			wrap: true);
+		btn.Label.gameObject.SetActive(false);
+
+		var layout = btn.Rect.gameObject.AddComponent<LayoutElement>();
+		layout.minHeight = 82f;
+		layout.preferredHeight = 82f;
+
+		var col = OWUIFactory.CreateRect("TextColumn", btn.Rect);
+		OWUIFactory.Stretch(col);
+		var vlg = col.gameObject.AddComponent<VerticalLayoutGroup>();
+		vlg.padding = new RectOffset(16, 12, 10, 10);
+		vlg.spacing = 4f;
+		vlg.childAlignment = TextAnchor.UpperLeft;
+		vlg.childControlWidth = true;
+		vlg.childControlHeight = true;
+		vlg.childForceExpandWidth = true;
+		vlg.childForceExpandHeight = false;
+
+		var title = OWUIFactory.CreateText(col, "Snippet", "", 19, OWUITheme.SoftWhite, TextAnchor.UpperLeft, FontStyle.Bold);
+		title.verticalOverflow = VerticalWrapMode.Truncate;
+		title.gameObject.AddComponent<LayoutElement>().preferredHeight = 28f;
+
+		var meta = OWUIFactory.CreateText(col, "Meta", "", 15, OWUITheme.MutedText, TextAnchor.UpperLeft, FontStyle.Normal, wrap: true);
+		meta.gameObject.AddComponent<LayoutElement>().preferredHeight = 30f;
+
+		return new JournalListRowUI
+		{
+			Button = btn,
+			TitleText = title,
+			MetaText = meta
+		};
+	}
+
+	private void EnsureEditorBuilt()
+	{
+		if (_editorCanvas != null)
+		{
+			return;
+		}
+
+		_editorCanvas = OWUIFactory.CreateCanvas("QSB_TravelJournalCanvas", 110, true, out _);
+		_editorCanvas.transform.SetParent(transform, false);
+		OWUIFactory.CreateBackdropBlocker(_editorCanvas.transform);
+
+		var panel = OWUIFactory.CreateFramedPanel(
+			_editorCanvas.transform,
+			"JournalWindow",
+			OWUITheme.PanelBackground,
+			OWUITheme.PrimaryAmber,
+			true,
+			out _,
+			out _);
+		panel.anchorMin = new Vector2(0.5f, 0.5f);
+		panel.anchorMax = new Vector2(0.5f, 0.5f);
+		panel.pivot = new Vector2(0.5f, 0.5f);
+		panel.sizeDelta = new Vector2(1540f, 900f);
+
+		var rootVlg = panel.gameObject.AddComponent<VerticalLayoutGroup>();
+		rootVlg.padding = new RectOffset(32, 32, 24, 20);
+		rootVlg.spacing = 10f;
+		rootVlg.childAlignment = TextAnchor.UpperLeft;
+		rootVlg.childControlWidth = true;
+		rootVlg.childControlHeight = true;
+		rootVlg.childForceExpandWidth = true;
+		rootVlg.childForceExpandHeight = false;
+
+		// Header row
+		var header = CreateSimpleRow(panel, 46f, 14f);
+		var badgeDot = OWUIFactory.CreateRect("TitleAccent", header);
+		badgeDot.gameObject.AddComponent<LayoutElement>().preferredWidth = 14f;
+		var dotImg = badgeDot.gameObject.AddComponent<Image>();
+		dotImg.sprite = OWUIKeyIcons.DiamondSprite;
+		dotImg.color = OWUITheme.PrimaryAmber;
+		dotImg.preserveAspect = true;
+		dotImg.raycastTarget = false;
+
+		_editorTitle = OWUIFactory.CreateText(header, "Title", "", 30, OWUITheme.PrimaryAmber, TextAnchor.MiddleLeft, FontStyle.Bold);
+		_editorTitle.gameObject.AddComponent<LayoutElement>().preferredWidth = 240f;
+
+		_editorStatus = OWUIFactory.CreateText(header, "SyncStatus", "", 18, OWUITheme.LiveGreen);
+		_editorStatus.gameObject.AddComponent<LayoutElement>().flexibleWidth = 1f;
+
+		_newNoteBtn = OWUIFactory.CreateButton(header, "NewNote", "", () =>
+		{
+			CreateNewEntry();
+			RefreshEditorUI(forceScrollReset: true);
+		}, 19, playToggleSound: true);
+		_newNoteBtn.Rect.gameObject.AddComponent<LayoutElement>().preferredWidth = 175f;
+
+		_closeEditorBtn = OWUIFactory.CreateButton(header, "CloseEditor", "", CloseJournalInternal, 19, secondary: true);
+		_closeEditorBtn.Rect.gameObject.AddComponent<LayoutElement>().preferredWidth = 120f;
+
+		_editorSummaryText = OWUIFactory.CreateText(panel, "Summary", "", 16, OWUITheme.MutedText);
+		_editorSummaryText.gameObject.AddComponent<LayoutElement>().preferredHeight = 24f;
+
+		// Credits bar
+		var creditsPanel = OWUIFactory.CreateFramedPanel(panel, "CreditsBar", OWUITheme.PanelSecondaryBackground, OWUITheme.BorderNormal, false, out _, out _);
+		creditsPanel.gameObject.AddComponent<LayoutElement>().preferredHeight = 46f;
+		var creditsHlg = creditsPanel.gameObject.AddComponent<HorizontalLayoutGroup>();
+		creditsHlg.padding = new RectOffset(14, 10, 6, 6);
+		creditsHlg.spacing = 10f;
+		creditsHlg.childAlignment = TextAnchor.MiddleLeft;
+		creditsHlg.childControlWidth = true;
+		creditsHlg.childControlHeight = true;
+		creditsHlg.childForceExpandWidth = false;
+		creditsHlg.childForceExpandHeight = true;
+
+		_creditsBannerText = OWUIFactory.CreateText(creditsPanel, "CreditsNote", "", 17, OWUITheme.WarmGold);
+		_creditsBannerText.gameObject.AddComponent<LayoutElement>().flexibleWidth = 1f;
+
+		_publishAllBtn = OWUIFactory.CreateButton(creditsPanel, "PublishAll", "", () =>
+		{
+			SetAllPublic(true);
+			RefreshEditorUI(forceScrollReset: false);
+		}, 17, playToggleSound: true, showAccentBar: false);
+		_publishAllBtn.Rect.gameObject.AddComponent<LayoutElement>().preferredWidth = 148f;
+
+		_publishNoneBtn = OWUIFactory.CreateButton(creditsPanel, "PublishNone", "", () =>
+		{
+			SetAllPublic(false);
+			RefreshEditorUI(forceScrollReset: false);
+		}, 17, secondary: true, playToggleSound: true, showAccentBar: false);
+		_publishNoneBtn.Rect.gameObject.AddComponent<LayoutElement>().preferredWidth = 165f;
+		_creditsBar = creditsPanel.gameObject;
+
+		OWUIFactory.CreateDivider(panel, OWUITheme.BorderNormal, 1.5f);
+
+		// Main split area
+		var split = OWUIFactory.CreateRect("SplitBody", panel);
+		split.gameObject.AddComponent<LayoutElement>().flexibleHeight = 1f;
+		var splitHlg = split.gameObject.AddComponent<HorizontalLayoutGroup>();
+		splitHlg.spacing = 18f;
+		splitHlg.childAlignment = TextAnchor.UpperLeft;
+		splitHlg.childControlWidth = true;
+		splitHlg.childControlHeight = true;
+		splitHlg.childForceExpandWidth = false;
+		splitHlg.childForceExpandHeight = true;
+
+		// Left list container
+		var leftBox = OWUIFactory.CreateFramedPanel(split, "ListPane", OWUITheme.PanelSecondaryBackground, OWUITheme.BorderSubtle, false, out _, out _);
+		leftBox.gameObject.AddComponent<LayoutElement>().preferredWidth = 450f;
+		var leftVlg = leftBox.gameObject.AddComponent<VerticalLayoutGroup>();
+		leftVlg.padding = new RectOffset(10, 10, 10, 10);
+		leftVlg.spacing = 6f;
+		leftVlg.childAlignment = TextAnchor.UpperLeft;
+		leftVlg.childControlWidth = true;
+		leftVlg.childControlHeight = true;
+		leftVlg.childForceExpandWidth = true;
+		leftVlg.childForceExpandHeight = false;
+
+		_listEmptyText = OWUIFactory.CreateText(leftBox, "ListEmpty", "", 18, OWUITheme.MutedText, TextAnchor.UpperLeft, FontStyle.Normal, wrap: true);
+		_listEmptyText.gameObject.AddComponent<LayoutElement>().preferredHeight = 72f;
+
+		_listScrollView = OWUIFactory.CreateScrollView(leftBox, "EntryListScroll", 8f);
+		_listScrollView.ScrollRect.gameObject.AddComponent<LayoutElement>().flexibleHeight = 1f;
+
+		// Right detail container
+		var rightBox = OWUIFactory.CreateFramedPanel(split, "DetailPane", OWUITheme.PanelSecondaryBackground, OWUITheme.BorderSubtle, false, out _, out _);
+		rightBox.gameObject.AddComponent<LayoutElement>().flexibleWidth = 1f;
+
+		_detailEmptyRoot = OWUIFactory.CreateRect("DetailEmpty", rightBox).gameObject;
+		OWUIFactory.Stretch(_detailEmptyRoot.GetComponent<RectTransform>(), 28f);
+		_detailEmptyText = OWUIFactory.CreateText(_detailEmptyRoot.transform, "EmptyGuide", "", 21, OWUITheme.MutedText, TextAnchor.UpperLeft, FontStyle.Normal, wrap: true);
+		OWUIFactory.Stretch(_detailEmptyText.rectTransform);
+
+		_detailContentRoot = OWUIFactory.CreateRect("DetailContent", rightBox).gameObject;
+		OWUIFactory.Stretch(_detailContentRoot.GetComponent<RectTransform>(), 22f);
+		var detailVlg = _detailContentRoot.AddComponent<VerticalLayoutGroup>();
+		detailVlg.spacing = 8f;
+		detailVlg.childAlignment = TextAnchor.UpperLeft;
+		detailVlg.childControlWidth = true;
+		detailVlg.childControlHeight = true;
+		detailVlg.childForceExpandWidth = true;
+		detailVlg.childForceExpandHeight = false;
+
+		var authorRow = CreateSimpleRow(_detailContentRoot.transform, 32f, 12f);
+		_authorText = OWUIFactory.CreateText(authorRow, "Author", "", 23, OWUITheme.WarmGold, TextAnchor.MiddleLeft, FontStyle.Bold);
+		_authorText.gameObject.AddComponent<LayoutElement>().flexibleWidth = 1f;
+		_visibilityTagText = OWUIFactory.CreateText(authorRow, "VisTag", "", 18, OWUITheme.MutedText, TextAnchor.MiddleRight);
+		_visibilityTagText.gameObject.AddComponent<LayoutElement>().preferredWidth = 160f;
+
+		_metaLineText = OWUIFactory.CreateText(_detailContentRoot.transform, "MetaLine", "", 17, OWUITheme.MutedText);
+		_metaLineText.gameObject.AddComponent<LayoutElement>().preferredHeight = 24f;
+
+		_recordedTimeText = OWUIFactory.CreateText(_detailContentRoot.transform, "RecordedTime", "", 16, OWUITheme.MutedText);
+		_recordedTimeText.gameObject.AddComponent<LayoutElement>().preferredHeight = 22f;
+
+		var visRow = CreateSimpleRow(_detailContentRoot.transform, 36f, 10f);
+		_visibilityHeaderLabel = OWUIFactory.CreateText(visRow, "VisLabel", "", 18, OWUITheme.SoftWhite);
+		_visibilityHeaderLabel.gameObject.AddComponent<LayoutElement>().preferredWidth = 110f;
+
+		_inMemorialBtn = OWUIFactory.CreateButton(visRow, "InMemorialBtn", "", () =>
+		{
+			var entry = FindEntry(_selectedId);
+			if (entry != null && entry.LocalOwner)
+			{
+				_publication.Select(entry, !_publication.Includes(entry));
+				RefreshEditorUI(forceScrollReset: false);
+			}
+		}, 17, secondary: true, playToggleSound: true, showAccentBar: false);
+		_inMemorialBtn.Rect.gameObject.AddComponent<LayoutElement>().preferredWidth = 185f;
+
+		_companionsVisBtn = OWUIFactory.CreateButton(visRow, "CompanionsBtn", "", () =>
+		{
+			var entry = FindEntry(_selectedId);
+			if (entry != null && entry.LocalOwner && entry.Visibility != JournalVisibility.All)
+			{
+				SetEntryVisibility(entry, JournalVisibility.All);
+				RefreshEditorUI(forceScrollReset: false);
+			}
+		}, 17, secondary: true, playToggleSound: true, showAccentBar: false);
+		_companionsVisBtn.Rect.gameObject.AddComponent<LayoutElement>().preferredWidth = 148f;
+
+		_privateVisBtn = OWUIFactory.CreateButton(visRow, "PrivateBtn", "", () =>
+		{
+			var entry = FindEntry(_selectedId);
+			if (entry != null && entry.LocalOwner && entry.Visibility != JournalVisibility.Private)
+			{
+				SetEntryVisibility(entry, JournalVisibility.Private);
+				RefreshEditorUI(forceScrollReset: false);
+			}
+		}, 17, secondary: true, playToggleSound: true, showAccentBar: false);
+		_privateVisBtn.Rect.gameObject.AddComponent<LayoutElement>().preferredWidth = 130f;
+
+		_visibilityHelpText = OWUIFactory.CreateText(_detailContentRoot.transform, "VisHelp", "", 15, OWUITheme.MutedText, TextAnchor.MiddleLeft, FontStyle.Normal, wrap: true);
+		_visibilityHelpText.gameObject.AddComponent<LayoutElement>().preferredHeight = 36f;
+
+		// Scrollable editor / reader body
+		_editorScrollView = OWUIFactory.CreateScrollView(_detailContentRoot.transform, "BodyScroll", 0f);
+		_editorScrollView.ScrollRect.gameObject.AddComponent<LayoutElement>().flexibleHeight = 1f;
+
+		_noteInputField = OWUIFactory.CreateInputField(_editorScrollView.Content, "NoteInput", "", JournalLimits.MaxTextLength, 20, multiline: true);
+		_noteInputLayout = _noteInputField.gameObject.AddComponent<LayoutElement>();
+		_noteInputLayout.minHeight = 320f;
+		_noteInputLayout.preferredHeight = 320f;
+		_noteInputField.onValueChanged.AddListener(val =>
+		{
+			if (_syncingInput) return;
+			var entry = FindEntry(_selectedId);
+			if (entry != null && entry.LocalOwner && !entry.Deleted && entry.Text != val)
+			{
+				entry.Text = val;
+				MarkTextDirty(entry);
+				OWUIFactory.RefreshTextFont(_noteInputField.textComponent);
+				UpdateEditableBodyHeight();
+				RefreshEntryListUI();
+				_footerInfoText.text = TravelJournalText.L(
+					$"{val.Length} / {JournalLimits.MaxTextLength} characters",
+					$"{val.Length} / {JournalLimits.MaxTextLength} 字");
+			}
+		});
+
+		_readonlyBodyText = OWUIFactory.CreateText(_editorScrollView.Content, "ReadonlyBody", "", 20, OWUITheme.SoftWhite, TextAnchor.UpperLeft, FontStyle.Normal, wrap: true);
+
+		// Detail footer
+		var detailFooter = CreateSimpleRow(_detailContentRoot.transform, 38f, 12f);
+		_footerInfoText = OWUIFactory.CreateText(detailFooter, "FooterInfo", "", 16, OWUITheme.MutedText);
+		_footerInfoText.gameObject.AddComponent<LayoutElement>().flexibleWidth = 1f;
+
+		_deleteBtn = OWUIFactory.CreateButton(detailFooter, "DeleteBtn", "", () =>
+		{
+			var entry = FindEntry(_selectedId);
+			if (entry == null || !entry.LocalOwner) return;
 			var confirming = _deleteConfirmId == entry.Id && Time.unscaledTime < _deleteConfirmAt + 3f;
 			if (confirming)
 			{
-				GUI.backgroundColor = new Color(0.78f, 0.3f, 0.28f, 1f);
+				DeleteEntry(entry);
+				_deleteConfirmId = null;
+				_deleteConfirmAt = 0f;
+				OWUITheme.PlayNegative();
 			}
-			if (GUI.Button(deleteRect, confirming
-					? TravelJournalText.L("Delete this note?", "确认删除？")
-					: TravelJournalText.L("Delete note", "删除笔记"), _buttonStyle))
+			else
 			{
-				if (confirming)
-				{
-					DeleteEntry(entry);
-					_deleteConfirmId = null;
-					_deleteConfirmAt = 0f;
-				}
-				else
-				{
-					_deleteConfirmId = entry.Id;
-					_deleteConfirmAt = Time.unscaledTime;
-				}
+				_deleteConfirmId = entry.Id;
+				_deleteConfirmAt = Time.unscaledTime;
 			}
-			GUI.backgroundColor = Color.white;
-			GUI.Label(new Rect(x, footerY + 5f, width - 200f, 24f),
-				TravelJournalText.L($"{(entry.Text ?? "").Length} / {JournalLimits.MaxTextLength} characters",
-					$"{(entry.Text ?? "").Length} / {JournalLimits.MaxTextLength} 字"), _smallStyle);
-		}
-		else
-		{
-			GUI.Label(new Rect(x, footerY + 5f, width, 24f),
-				TravelJournalText.L("Read-only: only the author can edit or delete this note.",
-					"只读：只有作者可以编辑或删除这条笔记。"), _smallStyle);
-		}
+			RefreshEditorUI(forceScrollReset: false);
+		}, 17, secondary: true, playToggleSound: true, showAccentBar: false);
+		_deleteBtn.Rect.gameObject.AddComponent<LayoutElement>().preferredWidth = 190f;
+
+		// Window bottom hint bar
+		var bottomHint = CreateSimpleRow(panel, 28f, 8f);
+		_escFooterBadge = OWUIFactory.CreateKeyBadge(bottomHint, Key.Escape, 22f);
+		_escFooterText = OWUIFactory.CreateText(bottomHint, "EscHint", "", 16, OWUITheme.MutedText);
+
+		_editorCanvas.SetActive(false);
 	}
 
-	private void DrawMemorial()
+	#endregion
+
+	#region Travel Memorial UI
+
+	private void RefreshMemorialUI()
 	{
-		DrawBackdrop();
+		EnsureMemorialBuilt();
+		if (_fallbackEventSystem == null)
+		{
+			_fallbackEventSystem = OWUIFactory.EnsureFallbackEventSystemIfMissing();
+		}
+		_memorialCanvas.SetActive(true);
+
 		var entries = SortEntries(_finalPublic).ToList();
+		var pending = IsMemorialPending;
 
-		GUI.Label(new Rect(60f, 30f, 700f, 44f), TravelJournalText.L("Travel Memorial", "旅行纪念册"), _titleStyle);
-		GUI.Label(new Rect(60f, 78f, 1100f, 26f),
-			TravelJournalText.L("Companions' public notes from this journey, ordered by loop time and author.",
-				"本次旅程中陪玩同伴公开的笔记，按循环时间与作者排列。"), _smallStyle);
+		_memorialTitle.text = TravelJournalText.L("Travel Memorial", "旅行纪念册");
+		OWUIFactory.RefreshTextFont(_memorialTitle);
 
-		var viewRect = new Rect(60f, 112f, 1160f, 536f);
-		GUI.Box(viewRect, GUIContent.none, _boxStyle);
-		var inner = new Rect(viewRect.x + 10f, viewRect.y + 10f, viewRect.width - 20f, viewRect.height - 20f);
-		var contentWidth = inner.width - 18f;
-		var y = 0f;
-		var heights = new List<float>(entries.Count);
-		foreach (var entry in entries)
+		_memorialSubtitle.text = TravelJournalText.L(
+			"Companions' public notes from this journey, ordered by loop time and author.",
+			"本次旅程中陪玩同伴公开的笔记，按循环时间与作者排列。");
+		OWUIFactory.RefreshTextFont(_memorialSubtitle);
+
+		var waiting = entries.Count == 0 && pending;
+		_memorialWaitingText.gameObject.SetActive(waiting);
+		if (waiting)
 		{
-			var text = entry.Text ?? "";
-			var textHeight = Mathf.Max(26f, _wrapStyle.CalcHeight(new GUIContent(text), contentWidth - 32f));
-			var height = 30f + 24f + textHeight + 24f;
-			heights.Add(height);
+			_memorialWaitingText.text = TravelJournalText.L(
+				"Waiting for companions to submit their final notes...",
+				"正在等待同伴提交纪念册内容……");
+			OWUIFactory.RefreshTextFont(_memorialWaitingText);
 		}
 
-		var totalHeight = Mathf.Max(inner.height - 2f, heights.Sum() + 10f);
-		_memorialScroll = GUI.BeginScrollView(inner, _memorialScroll, new Rect(0f, 0f, contentWidth, totalHeight), false, true);
-		for (var i = 0; i < entries.Count; i++)
+		while (_memorialCards.Count < entries.Count)
 		{
+			_memorialCards.Add(CreateMemorialCard());
+		}
+
+		for (var i = 0; i < _memorialCards.Count; i++)
+		{
+			var card = _memorialCards[i];
+			if (i >= entries.Count)
+			{
+				card.Root.SetActive(false);
+				continue;
+			}
+
 			var entry = entries[i];
-			var cardHeight = heights[i];
-			GUI.Box(new Rect(0f, y, contentWidth, cardHeight), GUIContent.none, _cardStyle);
-			GUI.Label(new Rect(16f, y + 8f, contentWidth - 32f, 26f),
-				$"{TravelJournalText.AuthorLabel(entry)}   ·   #{i + 1}", _labelStyle);
-			GUI.Label(new Rect(16f, y + 36f, contentWidth - 32f, 22f), TravelJournalText.MetaLine(entry), _smallStyle);
-			GUI.Label(new Rect(16f, y + 62f, contentWidth - 32f, cardHeight - 78f), entry.Text ?? "", _wrapStyle);
-			y += cardHeight + 10f;
-		}
-		GUI.EndScrollView();
+			card.Root.SetActive(true);
 
-		GUI.Label(new Rect(60f, 660f, 420f, 24f),
-			TravelJournalText.L($"{entries.Count} public note(s)", $"共 {entries.Count} 条公开笔记"), _smallStyle);
+			card.HeaderText.text = $"{TravelJournalText.AuthorLabel(entry)}   ·   #{i + 1}";
+			card.HeaderText.color = entry.LocalOwner ? OWUITheme.WarmGold : OWUITheme.SignalCyan;
+			OWUIFactory.RefreshTextFont(card.HeaderText);
 
-		if (GUI.Button(new Rect(60f, 690f, 230f, 42f), TravelJournalText.L("Save Memorial Locally", "保存纪念册到本地"), _buttonStyle))
-		{
-			SaveMemorialToDisk();
-		}
-		if (GUI.Button(new Rect(1000f, 690f, 220f, 42f), TravelJournalText.L("Continue to Title", "继续前往标题画面"), _buttonStyle))
-		{
-			ContinueFromMemorial();
+			card.MetaText.text = TravelJournalText.MetaLine(entry);
+			OWUIFactory.RefreshTextFont(card.MetaText);
+
+			card.BodyText.text = entry.Text ?? "";
+			OWUIFactory.RefreshTextFont(card.BodyText);
 		}
 
+		_memorialCountText.text = TravelJournalText.L($"{entries.Count} public note(s)", $"共 {entries.Count} 条公开笔记");
+		OWUIFactory.RefreshTextFont(_memorialCountText);
+
+		_saveMemorialBtn.Button.interactable = !pending;
+		_saveMemorialBtn.Label.text = TravelJournalText.L("Save Memorial Locally", "保存纪念册到本地");
+		OWUIFactory.RefreshTextFont(_saveMemorialBtn.Label);
+
+		_continueMemorialBtn.Button.interactable = !pending;
+		_continueMemorialBtn.Label.text = TravelJournalText.L("Continue to Title", "继续前往标题画面");
+		OWUIFactory.RefreshTextFont(_continueMemorialBtn.Label);
+
+		_memorialSavedText.gameObject.SetActive(!string.IsNullOrEmpty(_memorialSavedPath));
 		if (!string.IsNullOrEmpty(_memorialSavedPath))
 		{
-			GUI.Label(new Rect(310f, 688f, 660f, 44f),
-				TravelJournalText.L("Saved to: ", "已保存到：") + _memorialSavedPath, _smallStyle);
+			_memorialSavedText.text = TravelJournalText.L("Saved to: ", "已保存到：") + _memorialSavedPath;
+			OWUIFactory.RefreshTextFont(_memorialSavedText);
 		}
 	}
+
+	private MemorialCardUI CreateMemorialCard()
+	{
+		var cardRect = OWUIFactory.CreateFramedPanel(
+			_memorialScrollView.Content,
+			"MemorialCard",
+			OWUITheme.PanelSecondaryBackground,
+			OWUITheme.BorderNormal,
+			false,
+			out _,
+			out _);
+
+		var hlg = cardRect.gameObject.AddComponent<HorizontalLayoutGroup>();
+		hlg.padding = new RectOffset(0, 18, 0, 0);
+		hlg.spacing = 14f;
+		hlg.childAlignment = TextAnchor.UpperLeft;
+		hlg.childControlWidth = true;
+		hlg.childControlHeight = true;
+		hlg.childForceExpandWidth = true;
+		hlg.childForceExpandHeight = true;
+
+		var barRect = OWUIFactory.CreateRect("CardAccent", cardRect);
+		var barLayout = barRect.gameObject.AddComponent<LayoutElement>();
+		barLayout.preferredWidth = 4f;
+		barLayout.minWidth = 4f;
+		var barImg = barRect.gameObject.AddComponent<Image>();
+		barImg.sprite = OWUIKeyIcons.SolidSprite;
+		barImg.color = OWUITheme.PrimaryAmber;
+		barImg.raycastTarget = false;
+
+		var bodyCol = OWUIFactory.CreateRect("CardContent", cardRect);
+		var vlg = bodyCol.gameObject.AddComponent<VerticalLayoutGroup>();
+		vlg.padding = new RectOffset(0, 0, 14, 14);
+		vlg.spacing = 6f;
+		vlg.childAlignment = TextAnchor.UpperLeft;
+		vlg.childControlWidth = true;
+		vlg.childControlHeight = true;
+		vlg.childForceExpandWidth = true;
+		vlg.childForceExpandHeight = false;
+
+		var header = OWUIFactory.CreateText(bodyCol, "AuthorHeader", "", 22, OWUITheme.WarmGold, TextAnchor.MiddleLeft, FontStyle.Bold);
+		var meta = OWUIFactory.CreateText(bodyCol, "Meta", "", 16, OWUITheme.MutedText);
+		var body = OWUIFactory.CreateText(bodyCol, "Body", "", 20, OWUITheme.SoftWhite, TextAnchor.UpperLeft, FontStyle.Normal, wrap: true);
+
+		return new MemorialCardUI
+		{
+			Root = cardRect.gameObject,
+			HeaderText = header,
+			MetaText = meta,
+			BodyText = body
+		};
+	}
+
+	private void EnsureMemorialBuilt()
+	{
+		if (_memorialCanvas != null)
+		{
+			return;
+		}
+
+		_memorialCanvas = OWUIFactory.CreateCanvas("QSB_TravelMemorialCanvas", 115, true, out _);
+		_memorialCanvas.transform.SetParent(transform, false);
+		OWUIFactory.CreateBackdropBlocker(_memorialCanvas.transform);
+
+		var panel = OWUIFactory.CreateFramedPanel(
+			_memorialCanvas.transform,
+			"MemorialWindow",
+			OWUITheme.PanelBackground,
+			OWUITheme.PrimaryAmber,
+			true,
+			out _,
+			out _);
+		panel.anchorMin = new Vector2(0.5f, 0.5f);
+		panel.anchorMax = new Vector2(0.5f, 0.5f);
+		panel.pivot = new Vector2(0.5f, 0.5f);
+		panel.sizeDelta = new Vector2(1420f, 880f);
+
+		var vlg = panel.gameObject.AddComponent<VerticalLayoutGroup>();
+		vlg.padding = new RectOffset(36, 36, 26, 24);
+		vlg.spacing = 12f;
+		vlg.childAlignment = TextAnchor.UpperLeft;
+		vlg.childControlWidth = true;
+		vlg.childControlHeight = true;
+		vlg.childForceExpandWidth = true;
+		vlg.childForceExpandHeight = false;
+
+		_memorialTitle = OWUIFactory.CreateText(panel, "Title", "", 34, OWUITheme.PrimaryAmber, TextAnchor.MiddleLeft, FontStyle.Bold);
+		_memorialTitle.gameObject.AddComponent<LayoutElement>().preferredHeight = 44f;
+
+		_memorialSubtitle = OWUIFactory.CreateText(panel, "Subtitle", "", 18, OWUITheme.MutedText);
+		_memorialSubtitle.gameObject.AddComponent<LayoutElement>().preferredHeight = 26f;
+
+		OWUIFactory.CreateDivider(panel, OWUITheme.BorderNormal, 1.5f);
+
+		_memorialWaitingText = OWUIFactory.CreateText(panel, "Waiting", "", 21, OWUITheme.WarmGold);
+		_memorialWaitingText.gameObject.AddComponent<LayoutElement>().preferredHeight = 36f;
+
+		_memorialScrollView = OWUIFactory.CreateScrollView(panel, "MemorialScroll", 12f);
+		_memorialScrollView.ScrollRect.gameObject.AddComponent<LayoutElement>().flexibleHeight = 1f;
+
+		_memorialCountText = OWUIFactory.CreateText(panel, "Count", "", 16, OWUITheme.MutedText);
+		_memorialCountText.gameObject.AddComponent<LayoutElement>().preferredHeight = 24f;
+
+		var footer = CreateSimpleRow(panel, 46f, 16f);
+		_saveMemorialBtn = OWUIFactory.CreateButton(footer, "SaveLocal", "", () =>
+		{
+			SaveMemorialToDisk();
+			OWUITheme.PlayToggle();
+			RefreshMemorialUI();
+		}, 19, secondary: true);
+		_saveMemorialBtn.Rect.gameObject.AddComponent<LayoutElement>().preferredWidth = 260f;
+
+		_memorialSavedText = OWUIFactory.CreateText(footer, "SavedPath", "", 16, OWUITheme.LiveGreen, TextAnchor.MiddleLeft, FontStyle.Normal, wrap: true);
+		_memorialSavedText.gameObject.AddComponent<LayoutElement>().flexibleWidth = 1f;
+
+		_continueMemorialBtn = OWUIFactory.CreateButton(footer, "ContinueBtn", "", () =>
+		{
+			OWUITheme.PlayToggle();
+			ContinueFromMemorial();
+		}, 19);
+		_continueMemorialBtn.Rect.gameObject.AddComponent<LayoutElement>().preferredWidth = 250f;
+
+		_memorialCanvas.SetActive(false);
+	}
+
+	private static Transform CreateSimpleRow(Transform parent, float height, float spacing)
+	{
+		var row = OWUIFactory.CreateRect("Row", parent);
+		var le = row.gameObject.AddComponent<LayoutElement>();
+		le.preferredHeight = height;
+		le.minHeight = height;
+
+		var hlg = row.gameObject.AddComponent<HorizontalLayoutGroup>();
+		hlg.spacing = spacing;
+		hlg.childAlignment = TextAnchor.MiddleLeft;
+		hlg.childControlWidth = true;
+		hlg.childControlHeight = true;
+		hlg.childForceExpandWidth = false;
+		hlg.childForceExpandHeight = true;
+		return row;
+	}
+
+	#endregion
 }
