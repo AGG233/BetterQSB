@@ -29,6 +29,8 @@ internal class QSBKeyRebindingElement : MenuOption,
 		BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public;
 
 	private int _actionIndex;
+	public int ActionIndex => _actionIndex;
+	public bool IsCompanionOnly => CompanionKeys.Actions[_actionIndex].CompanionOnly;
 	private SettingsMenuView _settingsView;
 
 	private Button _labelButton;
@@ -407,18 +409,27 @@ internal class QSBKeyRebindingElement : MenuOption,
 				Locator.GetMenuAudioController()?.PlayRebindKey();
 				ExitRebindingState();
 				var other = CompanionKeys.Actions[swappedWith];
-				var otherName = chinese ? other.ChineseLabel : other.EnglishLabel;
-				ShowTransientTooltip(chinese
-					? $"已绑定为 {OWUIKeyIcons.ShortKeyLabel(pressed)}，并与「{otherName}」互换按键。"
-					: $"Bound to {OWUIKeyIcons.ShortKeyLabel(pressed)} and swapped with \"{otherName}\".");
+				if (other.CompanionOnly && !CompanionCode.Unlocked)
+				{
+					ShowTransientTooltip(chinese
+						? $"已绑定为 {OWUIKeyIcons.ShortKeyLabel(pressed)}。"
+						: $"Bound to {OWUIKeyIcons.ShortKeyLabel(pressed)}.");
+				}
+				else
+				{
+					var otherName = chinese ? other.ChineseLabel : other.EnglishLabel;
+					ShowTransientTooltip(chinese
+						? $"已绑定为 {OWUIKeyIcons.ShortKeyLabel(pressed)}，并与「{otherName}」互换按键。"
+						: $"Bound to {OWUIKeyIcons.ShortKeyLabel(pressed)} and swapped with \"{otherName}\".");
+				}
 				break;
 
 			case CompanionRebindResult.RejectedReservedChord:
 				OWUITheme.PlayNegative();
 				ExitRebindingState();
 				ShowTransientTooltip(chinese
-					? "C / Y / M / N 保留给陪玩解锁组合键，仅「旅途笔记」可使用。"
-					: "C / Y / M / N are reserved for the companion chord; only Travel Journal may use them.");
+					? "该按键已被系统保留，无法绑定到此操作。"
+					: "This key is reserved and cannot be bound to this action.");
 				break;
 
 			default:

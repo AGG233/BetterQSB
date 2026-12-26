@@ -20,6 +20,9 @@ internal static class OWUITheme
 	private static bool _cachedFromManager;
 	private static Font _cachedLatinFont;
 	private static Font _cachedCnFont;
+	private static Font _cachedJpFont;
+	private static Font _cachedKrFont;
+	private static Font _cachedRuFont;
 	private static Font _cachedOsCjkFont;
 	private static float _cachedLineSpacing = 1f;
 
@@ -103,6 +106,18 @@ internal static class OWUITheme
 		if (style._cnMenuFont != null)
 		{
 			_cachedCnFont = style._cnMenuFont;
+		}
+		if (style._jpMenuFont != null)
+		{
+			_cachedJpFont = style._jpMenuFont;
+		}
+		if (style._krMenuFont != null)
+		{
+			_cachedKrFont = style._krMenuFont;
+		}
+		if (style._ruMenuFont != null)
+		{
+			_cachedRuFont = style._ruMenuFont;
 		}
 
 		var blocker = style.GetPopupBlockerColor();
@@ -220,18 +235,13 @@ internal static class OWUITheme
 	{
 		RefreshFromScene();
 
-		var needsCjk = ContainsCjk(sampleText);
-		var isChinese = false;
+		var language = TextTranslation.Language.ENGLISH;
 		try
 		{
 			var translation = TextTranslation.Get();
 			if (translation != null)
 			{
-				isChinese = translation.GetLanguage() == TextTranslation.Language.CHINESE_SIMPLE;
-				if (!needsCjk && !translation.IsLanguageLatin())
-				{
-					needsCjk = true;
-				}
+				language = translation.GetLanguage();
 			}
 		}
 		catch
@@ -239,9 +249,25 @@ internal static class OWUITheme
 			// Ignore before TextTranslation initializes.
 		}
 
-		if (needsCjk || isChinese)
+		if (ContainsHangul(sampleText))
 		{
-			if (isChinese)
+			return _cachedKrFont ?? GetOrCreateOsCjkFont() ?? _cachedCnFont ?? _cachedLatinFont;
+		}
+		if (ContainsKana(sampleText))
+		{
+			return _cachedJpFont ?? _cachedCnFont ?? GetOrCreateOsCjkFont() ?? _cachedLatinFont;
+		}
+		if (ContainsCjk(sampleText))
+		{
+			if (language == TextTranslation.Language.JAPANESE && _cachedJpFont != null)
+			{
+				return _cachedJpFont;
+			}
+			if (language == TextTranslation.Language.KOREAN && _cachedKrFont != null)
+			{
+				return _cachedKrFont;
+			}
+			if (language == TextTranslation.Language.CHINESE_SIMPLE)
 			{
 				var translatedFont = TryGetTranslationFont(true) ?? TryGetTranslationFont(false);
 				if (translatedFont != null)
@@ -249,11 +275,24 @@ internal static class OWUITheme
 					return translatedFont;
 				}
 			}
-			if (_cachedCnFont != null)
-			{
-				return _cachedCnFont;
-			}
-			return GetOrCreateOsCjkFont() ?? TryGetTranslationFont(true) ?? _cachedLatinFont;
+			return _cachedCnFont ?? GetOrCreateOsCjkFont() ?? TryGetTranslationFont(true) ?? _cachedLatinFont;
+		}
+		if (ContainsCyrillic(sampleText))
+		{
+			return _cachedRuFont ?? _cachedLatinFont ?? TryGetTranslationFont(false);
+		}
+
+		switch (language)
+		{
+			case TextTranslation.Language.CHINESE_SIMPLE:
+				return TryGetTranslationFont(true) ?? _cachedCnFont ?? GetOrCreateOsCjkFont() ?? _cachedLatinFont;
+			case TextTranslation.Language.JAPANESE:
+				return _cachedJpFont ?? TryGetTranslationFont(true) ?? _cachedCnFont ?? GetOrCreateOsCjkFont() ?? _cachedLatinFont;
+			case TextTranslation.Language.KOREAN:
+				return _cachedKrFont ?? TryGetTranslationFont(true) ?? GetOrCreateOsCjkFont() ?? _cachedCnFont ?? _cachedLatinFont;
+			case TextTranslation.Language.RUSSIAN:
+			case TextTranslation.Language.POLISH:
+				return _cachedRuFont ?? TryGetTranslationFont(false) ?? _cachedLatinFont;
 		}
 
 		try
@@ -319,7 +358,54 @@ internal static class OWUITheme
 		for (var i = 0; i < text.Length; i++)
 		{
 			var c = text[i];
-			if ((c >= 0x2E80 && c <= 0x9FFF) || (c >= 0xF900 && c <= 0xFAFF) || (c >= 0xFF00 && c <= 0xFFEF))
+			if ((c >= 0x2E80 && c <= 0x9FFF)
+				|| (c >= 0xAC00 && c <= 0xD7A3)
+				|| (c >= 0x1100 && c <= 0x11FF)
+				|| (c >= 0x3130 && c <= 0x318F)
+				|| (c >= 0xF900 && c <= 0xFAFF)
+				|| (c >= 0xFF00 && c <= 0xFFEF))
+			{
+				return true;
+			}
+		}
+		return false;
+	}
+
+	public static bool ContainsHangul(string text)
+	{
+		if (string.IsNullOrEmpty(text)) return false;
+		for (var i = 0; i < text.Length; i++)
+		{
+			var c = text[i];
+			if ((c >= 0xAC00 && c <= 0xD7A3) || (c >= 0x1100 && c <= 0x11FF) || (c >= 0x3130 && c <= 0x318F))
+			{
+				return true;
+			}
+		}
+		return false;
+	}
+
+	public static bool ContainsKana(string text)
+	{
+		if (string.IsNullOrEmpty(text)) return false;
+		for (var i = 0; i < text.Length; i++)
+		{
+			var c = text[i];
+			if (c >= 0x3040 && c <= 0x30FF)
+			{
+				return true;
+			}
+		}
+		return false;
+	}
+
+	public static bool ContainsCyrillic(string text)
+	{
+		if (string.IsNullOrEmpty(text)) return false;
+		for (var i = 0; i < text.Length; i++)
+		{
+			var c = text[i];
+			if (c >= 0x0400 && c <= 0x04FF)
 			{
 				return true;
 			}

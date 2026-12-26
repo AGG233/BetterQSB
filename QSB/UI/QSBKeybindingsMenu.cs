@@ -4,6 +4,7 @@ using System.Linq;
 using System.Reflection;
 using OWML.Common;
 using QSB.Companion;
+using QSB.HelmetRadio;
 using QSB.Inputs;
 using QSB.Utility;
 using UnityEngine;
@@ -22,10 +23,21 @@ internal static class QSBKeybindingsMenu
 	private static readonly BindingFlags AnyInstance =
 		BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public;
 
+	private sealed class TrackedMenu
+	{
+		public Menu Menu;
+		public readonly List<MenuOption> AllOptions = new();
+		public readonly List<QSBKeyRebindingElement> KeybindRows = new();
+		public readonly List<GameObject> CompanionConfigObjects = new();
+	}
+
 	private static readonly List<QSBKeyRebindingElement> ActiveRows = new();
+	private static readonly List<TrackedMenu> TrackedMenus = new();
 	private static readonly List<Text> HeaderLabels = new();
 	private static readonly List<(Text Label, MenuOption Option)> ResetButtons = new();
+	private static readonly List<(Text Label, MenuOption Option)> RadioButtons = new();
 	private static readonly HashSet<Menu> PopulatedModTabs = new();
+	private static readonly HashSet<Menu> PopulatedAudioMenus = new();
 
 	private static IModBehaviour _ownerMod;
 	private static IOptionsMenuManager _optionsMenuManager;
@@ -37,6 +49,7 @@ internal static class QSBKeybindingsMenu
 	private static SubmitAction _vanillaResetByCommand;
 	private static ModOptionsKeybindsWatcher _watcher;
 	private static bool _languageHooked;
+	private static bool _lastCompanionUnlocked;
 
 	public static void Setup(IModBehaviour ownerMod, IOptionsMenuManager optionsMenuManager)
 	{
@@ -95,7 +108,11 @@ internal static class QSBKeybindingsMenu
 				}
 			}
 
-			// 2. Watch for QSB's Mod Options tab being created by OWML so the same native rows appear there too.
+			// 2. Inject Helmet Radio button into vanilla Options -> Audio & Language.
+			TryPopulateAudioMenu();
+
+			// 3. Watch for QSB's Mod Options tab being created by OWML so the same native rows appear there too.
+			_lastCompanionUnlocked = CompanionCode.Unlocked;
 			var watcherHost = _settingsView != null ? _settingsView.gameObject : inputMenu.gameObject;
 			_watcher = watcherHost.AddComponent<ModOptionsKeybindsWatcher>();
 
@@ -138,15 +155,124 @@ internal static class QSBKeybindingsMenu
 		}
 
 		ActiveRows.Clear();
+		TrackedMenus.Clear();
 		HeaderLabels.Clear();
 		ResetButtons.Clear();
+		RadioButtons.Clear();
 		PopulatedModTabs.Clear();
+		PopulatedAudioMenus.Clear();
 		_controlsSubTabMenu = null;
 		_controlsSubTabLabel = null;
 		_rebindTemplate = null;
 		_settingsView = null;
 		_optionsMenuManager = null;
 		_ownerMod = null;
+		_lastCompanionUnlocked = false;
+	}
+
+	private static void TryPopulateAudioMenu()
+	{
+		if (_optionsMenuManager == null)
+		{
+			return;
+		}
+
+		var audioMenu = FindAudioLanguageMenu();
+		if (audioMenu == null || !PopulatedAudioMenus.Add(audioMenu))
+		{
+			return;
+		}
+
+		try
+		{
+			var tooltipDisplay = GetPrivateField<TooltipDisplay>(audioMenu, "_tooltipDisplay")
+				?? (_settingsView != null ? _settingsView.GetComponentInChildren<TooltipDisplay>(true) : null);
+
+			_optionsMenuManager.AddSeparator(audioMenu, false);
+			var radioAction = _optionsMenuManager.CreateButton(
+				audioMenu,
+				GetRadioButtonLabel(),
+				GetRadioButtonTooltip(),
+				MenuSide.LEFT);
+			if (radioAction == null)
+			{
+				return;
+			}
+
+			radioAction.OnSubmitAction += OpenRadioSettings;
+			var radioText = radioAction.GetComponentInChildren<Text>(true);
+			if (radioText != null)
+			{
+				OWUIFactory.RefreshTextFont(radioText);
+			}
+
+			var radioOption = radioAction.GetComponent<MenuOption>()
+				?? radioAction.GetComponentInParent<MenuOption>();
+			if (radioOption != null && tooltipDisplay != null)
+			{
+				radioOption.SetTooltipDisplay(tooltipDisplay);
+			}
+			RadioButtons.Add((radioText, radioOption));
+
+			var existingOptions = GetPrivateField<MenuOption[]>(audioMenu, "_menuOptions") ?? Array.Empty<MenuOption>();
+			var optionList = new List<MenuOption>(existingOptions.Length + 1);
+			for (var i = 0; i < existingOptions.Length; i++)
+			{
+				if (existingOptions[i] != null)
+				{
+					optionList.Add(existingOptions[i]);
+				}
+			}
+			if (radioOption != null && !optionList.Contains(radioOption))
+			{
+				optionList.Add(radioOption);
+			}
+
+			var mergedOptions = optionList.ToArray();
+			SetPrivateField(audioMenu, "_menuOptions", mergedOptions);
+			if (mergedOptions.Length > 0)
+			{
+				Menu.SetVerticalNavigation(audioMenu, mergedOptions);
+			}
+		}
+		catch (Exception ex)
+		{
+			DebugLog.ToConsole($"QSBKeybindingsMenu: failed to populate Audio & Language menu: {ex.Message}", MessageType.Warning);
+		}
+	}
+
+	private static Menu FindAudioLanguageMenu()
+	{
+		if (_settingsView != null)
+		{
+			var fromView = GetPrivateField<Menu>(_settingsView, "_audioLangMenu");
+			if (fromView != null)
+			{
+				return fromView;
+			}
+		}
+
+		var settingsManager = _settingsView != null
+			? _settingsView.GetComponent<SettingsManager>() ?? _settingsView.GetComponentInParent<SettingsManager>()
+			: null;
+		if (settingsManager == null)
+		{
+			settingsManager = Resources.FindObjectsOfTypeAll<SettingsManager>()
+				.FirstOrDefault(m => m != null && m.gameObject.scene.IsValid());
+		}
+		if (settingsManager != null)
+		{
+			var fromManager = GetPrivateField<Menu>(settingsManager, "_textAudioMenu");
+			if (fromManager != null)
+			{
+				return fromManager;
+			}
+		}
+
+		return Resources.FindObjectsOfTypeAll<Menu>()
+			.FirstOrDefault(m => m != null && m.gameObject.scene.IsValid()
+				&& (_settingsView == null || m.gameObject.scene == _settingsView.gameObject.scene)
+				&& (m.name == "AudioLangMenu" || m.name == "TextAudioMenu"));
 	}
 
 	private static void TryPopulateModSettingsTab()
@@ -194,6 +320,12 @@ internal static class QSBKeybindingsMenu
 		var tooltipDisplay = GetPrivateField<TooltipDisplay>(targetMenu, "_tooltipDisplay")
 			?? (_settingsView != null ? _settingsView.GetComponentInChildren<TooltipDisplay>(true) : null);
 
+		var tracked = new TrackedMenu { Menu = targetMenu };
+		if (includeHeader)
+		{
+			CollectCompanionConfigObjects(contentParent, tracked.CompanionConfigObjects);
+		}
+
 		if (includeHeader)
 		{
 			_optionsMenuManager.AddSeparator(targetMenu, false);
@@ -209,16 +341,14 @@ internal static class QSBKeybindingsMenu
 		}
 
 		var existingOptions = GetPrivateField<MenuOption[]>(targetMenu, "_menuOptions") ?? Array.Empty<MenuOption>();
-		var optionList = new List<MenuOption>(existingOptions.Length + CompanionKeys.Count + 1);
 		for (var i = 0; i < existingOptions.Length; i++)
 		{
 			if (existingOptions[i] != null)
 			{
-				optionList.Add(existingOptions[i]);
+				tracked.AllOptions.Add(existingOptions[i]);
 			}
 		}
 
-		Selectable firstAddedSelectable = null;
 		for (var i = 0; i < CompanionKeys.Count; i++)
 		{
 			var row = QSBKeyRebindingElement.CreateFromTemplate(
@@ -228,8 +358,8 @@ internal static class QSBKeybindingsMenu
 				_settingsView,
 				tooltipDisplay);
 			ActiveRows.Add(row);
-			optionList.Add(row);
-			firstAddedSelectable ??= row.GetSelectable();
+			tracked.KeybindRows.Add(row);
+			tracked.AllOptions.Add(row);
 		}
 
 		_optionsMenuManager.AddSeparator(targetMenu, false);
@@ -254,26 +384,126 @@ internal static class QSBKeybindingsMenu
 				{
 					resetOption.SetTooltipDisplay(tooltipDisplay);
 				}
-				if (!optionList.Contains(resetOption))
+				if (!tracked.AllOptions.Contains(resetOption))
 				{
-					optionList.Add(resetOption);
+					tracked.AllOptions.Add(resetOption);
 				}
 			}
 			ResetButtons.Add((resetText, resetOption));
 		}
 
-		var mergedOptions = optionList.ToArray();
-		SetPrivateField(targetMenu, "_menuOptions", mergedOptions);
+		TrackedMenus.Add(tracked);
+		ApplyCompanionVisibility(tracked, CompanionCode.Unlocked);
+	}
 
-		if (GetPrivateField<Selectable>(targetMenu, "_selectOnActivate") == null && firstAddedSelectable != null)
+	private static void CollectCompanionConfigObjects(Transform contentParent, List<GameObject> results)
+	{
+		if (contentParent == null)
 		{
-			SetPrivateField(targetMenu, "_selectOnActivate", firstAddedSelectable);
+			return;
+		}
+
+		for (var i = 0; i < contentParent.childCount; i++)
+		{
+			var child = contentParent.GetChild(i);
+			if (child == null)
+			{
+				continue;
+			}
+
+			var valueOpt = child.GetComponent<IOWMLMenuValueOption>()
+				?? child.GetComponentInChildren<IOWMLMenuValueOption>(true);
+			if (valueOpt == null || !string.Equals(valueOpt.ModSettingKey, "spectateFollowView", StringComparison.Ordinal))
+			{
+				continue;
+			}
+
+			results.Add(child.gameObject);
+			if (i > 0)
+			{
+				var prev = contentParent.GetChild(i - 1);
+				if (prev != null && string.Equals(prev.name, "separator", StringComparison.OrdinalIgnoreCase))
+				{
+					results.Add(prev.gameObject);
+				}
+			}
+		}
+	}
+
+	private static void RefreshAllCompanionVisibility(bool unlocked)
+	{
+		for (var i = TrackedMenus.Count - 1; i >= 0; i--)
+		{
+			var tracked = TrackedMenus[i];
+			if (tracked.Menu == null)
+			{
+				TrackedMenus.RemoveAt(i);
+				continue;
+			}
+			ApplyCompanionVisibility(tracked, unlocked);
+		}
+	}
+
+	private static void ApplyCompanionVisibility(TrackedMenu tracked, bool unlocked)
+	{
+		if (tracked?.Menu == null)
+		{
+			return;
+		}
+
+		for (var i = 0; i < tracked.CompanionConfigObjects.Count; i++)
+		{
+			var go = tracked.CompanionConfigObjects[i];
+			if (go != null)
+			{
+				go.SetActive(unlocked);
+			}
+		}
+
+		for (var i = 0; i < tracked.KeybindRows.Count; i++)
+		{
+			var row = tracked.KeybindRows[i];
+			if (row != null && row.IsCompanionOnly)
+			{
+				row.gameObject.SetActive(unlocked);
+			}
+		}
+
+		var visibleOptions = new List<MenuOption>(tracked.AllOptions.Count);
+		Selectable firstVisibleSelectable = null;
+		for (var i = 0; i < tracked.AllOptions.Count; i++)
+		{
+			var opt = tracked.AllOptions[i];
+			if (opt == null || !opt.gameObject.activeSelf)
+			{
+				continue;
+			}
+
+			visibleOptions.Add(opt);
+			if (firstVisibleSelectable == null)
+			{
+				firstVisibleSelectable = opt.GetSelectable();
+			}
+		}
+
+		var mergedOptions = visibleOptions.ToArray();
+		SetPrivateField(tracked.Menu, "_menuOptions", mergedOptions);
+
+		var selectOnActivate = GetPrivateField<Selectable>(tracked.Menu, "_selectOnActivate");
+		if ((selectOnActivate == null || !selectOnActivate.gameObject.activeSelf) && firstVisibleSelectable != null)
+		{
+			SetPrivateField(tracked.Menu, "_selectOnActivate", firstVisibleSelectable);
 		}
 
 		if (mergedOptions.Length > 0)
 		{
-			Menu.SetVerticalNavigation(targetMenu, mergedOptions);
+			Menu.SetVerticalNavigation(tracked.Menu, mergedOptions);
 		}
+	}
+
+	private static void OpenRadioSettings()
+	{
+		HelmetRadioManager.OpenSettings();
 	}
 
 	private static void ResetAllShortcuts()
@@ -334,6 +564,27 @@ internal static class QSBKeybindingsMenu
 			}
 		}
 
+		var radioLabel = GetRadioButtonLabel();
+		var radioTooltip = GetRadioButtonTooltip();
+		for (var i = RadioButtons.Count - 1; i >= 0; i--)
+		{
+			var (label, option) = RadioButtons[i];
+			if (label == null && option == null)
+			{
+				RadioButtons.RemoveAt(i);
+				continue;
+			}
+			if (label != null)
+			{
+				label.text = radioLabel;
+				OWUIFactory.RefreshTextFont(label);
+			}
+			if (option != null)
+			{
+				SetPrivateField(option, "_overrideTooltipText", radioTooltip);
+			}
+		}
+
 		for (var i = ActiveRows.Count - 1; i >= 0; i--)
 		{
 			var row = ActiveRows[i];
@@ -381,15 +632,23 @@ internal static class QSBKeybindingsMenu
 		CompanionSession.Chinese ? "多人联机" : "MULTIPLAYER";
 
 	private static string GetSectionHeaderText() =>
-		CompanionSession.Chinese ? "多人陪玩快捷键（点击绑定，Esc 取消）" : "Multiplayer Shortcuts (Click to rebind, Esc to cancel)";
+		CompanionSession.Chinese ? "多人联机快捷键（点击绑定，Esc 取消）" : "Multiplayer Shortcuts (Click to rebind, Esc to cancel)";
 
 	private static string GetResetButtonLabel() =>
 		CompanionSession.Chinese ? "恢复默认快捷键" : "Reset Multiplayer Shortcuts";
 
 	private static string GetResetButtonTooltip() =>
 		CompanionSession.Chinese
-			? "将所有多人陪玩与头盔无线电快捷键恢复为默认按键。"
-			: "Restore all multiplayer companion and helmet radio shortcuts to their default keys.";
+			? "将所有多人联机与头盔无线电快捷键恢复为默认按键。"
+			: "Restore all multiplayer and helmet radio shortcuts to their default keys.";
+
+	private static string GetRadioButtonLabel() =>
+		CompanionSession.Chinese ? "头盔无线电与麦克风测试" : "Helmet Radio & Mic Test";
+
+	private static string GetRadioButtonTooltip() =>
+		CompanionSession.Chinese
+			? "打开头盔无线电设置面板，可切换降噪引擎、实时监听或录制 5 秒音频对比降噪后与原声效果。"
+			: "Open the Helmet Radio panel to choose a noise suppressor, live-monitor, or record a 5s sample comparing denoised vs raw voice.";
 
 	private static T GetPrivateField<T>(object target, string fieldName)
 	{
@@ -427,6 +686,12 @@ internal static class QSBKeybindingsMenu
 		private void Update()
 		{
 			TryPopulateModSettingsTab();
+			var unlocked = CompanionCode.Unlocked;
+			if (unlocked != _lastCompanionUnlocked)
+			{
+				_lastCompanionUnlocked = unlocked;
+				RefreshAllCompanionVisibility(unlocked);
+			}
 		}
 	}
 }

@@ -29,6 +29,7 @@
   "GameProgressLimit": "Игра продолжалась слишком долго.",
   "AddonMismatch": "Аддоны различаются. (Клиент:{0} аддонов, Сервер:{1} аддонов)",
   "PlayerJoinedTheGame": "{0} подключился!",
+  "PlayerLeftTheGame": "{0} покинул(а) игру.",
   "PlayerWasKicked": "{0} был отключён.",
   "KickedFromServer": "Отключён от сервера. Причина : {0}",
   "RespawnPlayer": "Возродить игрока",

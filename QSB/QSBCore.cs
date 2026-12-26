@@ -501,8 +501,8 @@ public class QSBCore : ModBehaviour
 		{
 			Companion.CompanionSession.SetEnabled(!Companion.CompanionSession.Enabled);
 			PlayerStatusHUD.Notify(Companion.CompanionSession.Chinese
-				? (Companion.CompanionSession.Enabled ? "已开启陪玩模式" : "已关闭陪玩模式")
-				: (Companion.CompanionSession.Enabled ? "Companion mode ON" : "Companion mode OFF"));
+				? (Companion.CompanionSession.Enabled ? "已开启无剧透模式" : "已关闭无剧透模式")
+				: (Companion.CompanionSession.Enabled ? "Spoiler-free mode ON" : "Spoiler-free mode OFF"));
 		}
 		if (!Companion.CompanionSession.Enabled || Companion.CompanionSession.BlockShortcuts)
 		{

@@ -42,6 +42,26 @@ internal static class CompanionKeyStore
 			}
 		}
 
+		// Migrate legacy comma-separated companionBindings captured by QSBPatcher before OWML FixConfigs stripped it.
+		var legacyFile = Path.Combine(helper.Manifest.ModFolderPath, "companion-keys-legacy.txt");
+		if (File.Exists(legacyFile))
+		{
+			try
+			{
+				var raw = File.ReadAllText(legacyFile).Trim();
+				try { File.Delete(legacyFile); } catch { }
+				if (!string.IsNullOrWhiteSpace(raw) && CompanionKeys.Configure(raw))
+				{
+					Save();
+					return;
+				}
+			}
+			catch
+			{
+				// Ignore malformed legacy handoff file and continue fallback checks.
+			}
+		}
+
 		// Migrate legacy comma-separated companionBindings if present in an older config.json.
 		if (legacyConfig != null && legacyConfig.Settings != null
 			&& legacyConfig.Settings.ContainsKey("companionBindings"))

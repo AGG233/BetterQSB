@@ -1,5 +1,6 @@
 ﻿using System;
 using System.IO;
+using System.Text.RegularExpressions;
 
 namespace QSBPatcher;
 
@@ -8,6 +9,8 @@ public static class QSBPatcher
 	public static void Main(string[] args)
 	{
 		var basePath = args.Length > 0 ? args[0] : ".";
+		MigrateLegacyCompanionBindings(basePath);
+
 		var gamePath = AppDomain.CurrentDomain.BaseDirectory;
 
 		var steamDLLPath = Path.Combine(basePath, "com.rlabrecque.steamworks.net.dll");
@@ -15,6 +18,41 @@ public static class QSBPatcher
 		var managedPath = Path.Combine(gamePath, GetDataPath(gamePath), "Managed");
 
 		File.Copy(steamDLLPath, Path.Combine(managedPath, "com.rlabrecque.steamworks.net.dll"), true);
+	}
+
+	private static void MigrateLegacyCompanionBindings(string basePath)
+	{
+		try
+		{
+			var newKeysPath = Path.Combine(basePath, "companion-keys.json");
+			var configPath = Path.Combine(basePath, "config.json");
+			if (File.Exists(newKeysPath) || !File.Exists(configPath))
+			{
+				return;
+			}
+
+			var json = File.ReadAllText(configPath);
+			var match = Regex.Match(
+				json,
+				"\"companionBindings\"\\s*:\\s*(?:\\{[^{}]*\"value\"\\s*:\\s*\"([^\"]+)\"|\"([^\"]+)\")",
+				RegexOptions.CultureInvariant);
+			if (!match.Success)
+			{
+				return;
+			}
+
+			var value = !string.IsNullOrWhiteSpace(match.Groups[1].Value)
+				? match.Groups[1].Value
+				: match.Groups[2].Value;
+			if (!string.IsNullOrWhiteSpace(value))
+			{
+				File.WriteAllText(Path.Combine(basePath, "companion-keys-legacy.txt"), value.Trim());
+			}
+		}
+		catch
+		{
+			// Best-effort migration only; never block game startup.
+		}
 	}
 
 	private static string GetDataDirectoryName()

@@ -39,6 +39,6 @@ internal static class CompanionCode
 		_latched = true;
 		PlayerPrefs.SetInt("QSB.Companion.Unlocked", 1);
 		CompanionSession.SetEnabled(true);
-		PlayerStatusHUD.Notify(CompanionSession.Chinese ? "已开启无剧透陪玩模式" : "Companion mode enabled");
+		PlayerStatusHUD.Notify(CompanionSession.Chinese ? "已开启无剧透模式" : "Spoiler-free mode enabled");
 	}
 }

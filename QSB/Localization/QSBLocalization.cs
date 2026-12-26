@@ -99,6 +99,7 @@ public static class QSBLocalization
 		}
 
 		Current = newTranslation;
+		QSBSettingsLocalization.RefreshActiveModMenus();
 		LanguageChanged?.Invoke();
 	}
 }

@@ -68,6 +68,31 @@ class KeysTest
 		res = CompanionKeys.TryRebind(0, Key.Escape, out swapped);
 		Check(res == CompanionRebindResult.RejectedInvalidKey, "Escape cannot be bound");
 
+		var journalAction = CompanionKeys.Actions[CompanionKeys.JournalIndex];
+		Check(!journalAction.EnglishTooltip.Contains("C / Y / M / N")
+			&& !journalAction.ChineseTooltip.Contains("C / Y / M / N")
+			&& !journalAction.EnglishTooltip.ToLowerInvariant().Contains("cym")
+			&& !journalAction.EnglishTooltip.ToLowerInvariant().Contains("cyn")
+			&& !journalAction.ChineseTooltip.ToLowerInvariant().Contains("cym")
+			&& !journalAction.ChineseTooltip.ToLowerInvariant().Contains("cyn"),
+			"travel journal tooltips omit chord hints");
+
 		Check(changeCount >= 4, "BindingsChanged fires on rebind and reset");
+
+		// Verify companion-only gating flags and spoiler-free Chinese labels
+		Check(CompanionKeys.Actions[0].CompanionOnly && CompanionKeys.Actions[0].ChineseLabel == "量子态",
+			"invisibility is companion-only and labeled Quantum State");
+		Check(CompanionKeys.Actions[10].CompanionOnly && CompanionKeys.Actions[11].CompanionOnly,
+			"private channel and mode toggle are companion-only");
+		Check(!CompanionKeys.Actions[7].CompanionOnly && !CompanionKeys.Actions[8].CompanionOnly
+			&& !CompanionKeys.Actions[9].CompanionOnly && !CompanionKeys.Actions[12].CompanionOnly
+			&& !CompanionKeys.Actions[13].CompanionOnly,
+			"general helmet radio actions remain visible before unlock");
+		for (var i = 0; i < CompanionKeys.Count; i++)
+		{
+			var a = CompanionKeys.Actions[i];
+			Check(!a.ChineseLabel.Contains("陪玩") && !a.ChineseTooltip.Contains("陪玩"),
+				"no companion wording in keybind " + a.Id);
+		}
 	}
 }

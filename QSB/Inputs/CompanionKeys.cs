@@ -13,6 +13,7 @@ internal readonly struct CompanionKeyAction
 	public readonly string ChineseLabel;
 	public readonly string EnglishTooltip;
 	public readonly string ChineseTooltip;
+	public readonly bool CompanionOnly;
 
 	public CompanionKeyAction(
 		int index,
@@ -21,7 +22,8 @@ internal readonly struct CompanionKeyAction
 		string englishLabel,
 		string chineseLabel,
 		string englishTooltip,
-		string chineseTooltip)
+		string chineseTooltip,
+		bool companionOnly = false)
 	{
 		Index = index;
 		Id = id;
@@ -30,6 +32,7 @@ internal readonly struct CompanionKeyAction
 		ChineseLabel = chineseLabel;
 		EnglishTooltip = englishTooltip;
 		ChineseTooltip = chineseTooltip;
+		CompanionOnly = companionOnly;
 	}
 }
 
@@ -46,33 +49,40 @@ internal static class CompanionKeys
 	private static readonly CompanionKeyAction[] ActionTable =
 	{
 		new(0, "invisibility", Key.V,
-			"Companion Invisibility", "陪玩隐身",
-			"Toggle invisibility while Companion Mode is active.",
-			"切换隐身状态（仅在无剧透陪玩模式下生效）。"),
+			"Quantum State", "量子态",
+			"Toggle quantum state invisibility (Spoiler-Free Mode only).",
+			"切换量子态（仅在无剧透模式下生效）。",
+			companionOnly: true),
 		new(1, "spectate", Key.B,
 			"Toggle Spectate", "观战切换",
-			"Enter or exit spectating another player (Companion Mode only).",
-			"进入或退出观战其他玩家（仅在无剧透陪玩模式下生效）。"),
+			"Enter or exit spectating another player (Spoiler-Free Mode only).",
+			"进入或退出观战其他玩家（仅在无剧透模式下生效）。",
+			companionOnly: true),
 		new(2, "spectateHoldMode", Key.H,
 			"Spectate Hold / Toggle Mode", "观战按住 / 切换模式",
 			"Switch between hold-to-spectate and toggle spectate mode.",
-			"切换「按住观战」与「持续观战」触发方式。"),
+			"切换「按住观战」与「持续观战」触发方式。",
+			companionOnly: true),
 		new(3, "spectateView", Key.T,
 			"Spectate View Mode", "观战视角切换",
 			"Switch between following the target's view and free-look while spectating.",
-			"观战时在「跟随目标视角」与「自由视角」之间切换。"),
+			"观战时在「跟随目标视角」与「自由视角」之间切换。",
+			companionOnly: true),
 		new(4, "spectatePrevious", Key.LeftArrow,
 			"Previous Spectate Target", "上一个观战目标",
 			"Switch to the previous player while spectating.",
-			"观战时切换到上一位玩家。"),
+			"观战时切换到上一位玩家。",
+			companionOnly: true),
 		new(5, "spectateNext", Key.RightArrow,
 			"Next Spectate Target", "下一个观战目标",
 			"Switch to the next player while spectating.",
-			"观战时切换到下一位玩家。"),
+			"观战时切换到下一位玩家。",
+			companionOnly: true),
 		new(6, "travelJournal", Key.N,
 			"Travel Journal", "旅途笔记",
-			"Open or close the Travel Journal (the only action allowed to use C / Y / M / N chord keys).",
-			"打开或关闭旅途笔记（唯一允许使用陪玩组合键 C / Y / M / N 的快捷键）。"),
+			"Open or close the Travel Journal.",
+			"打开或关闭旅途笔记。",
+			companionOnly: true),
 		new(7, "sosBeacon", Key.G,
 			"Hold SOS Distress", "按住发送 SOS",
 			"Hold to transmit an SOS distress beacon over the helmet radio.",
@@ -86,13 +96,15 @@ internal static class CompanionKeys
 			"Hold to transmit over the helmet radio when using Push-to-Talk.",
 			"按键通话模式下按住此键通过头盔无线电发言。"),
 		new(10, "radioPrivateChannel", Key.LeftAlt,
-			"Companion Private Channel", "陪玩私密频道",
-			"Hold to speak privately only to other companions.",
-			"按住此键仅向同房间的陪玩同伴私密通话。"),
+			"Private Channel", "私密频道",
+			"Hold to speak privately in the Spoiler-Free Mode channel.",
+			"按住此键仅向同房间的无剧透模式同伴私密通话。",
+			companionOnly: true),
 		new(11, "companionMode", Key.F7,
-			"Toggle Companion Mode", "无剧透陪玩模式开关",
-			"Quickly toggle spoiler-free Companion Mode once unlocked.",
-			"解锁后快速开启或关闭无剧透陪玩模式。"),
+			"Toggle Spoiler-Free Mode", "无剧透模式开关",
+			"Quickly toggle Spoiler-Free Mode once unlocked.",
+			"解锁后快速开启或关闭无剧透模式。",
+			companionOnly: true),
 		new(12, "radioMute", Key.F8,
 			"Helmet Radio Mute", "头盔无线电静音",
 			"Quickly mute or unmute your helmet radio microphone.",

@@ -29,6 +29,7 @@
   "GameProgressLimit": "El juego ha progresado mas del límite permitido.",
   "AddonMismatch": "Incompatibilidad de Addons. (Cliente:{0} addons, Servidor:{1} addons)",
   "PlayerJoinedTheGame": "¡{0} se ha unido!",
+  "PlayerLeftTheGame": "{0} ha abandonado la partida.",
   "PlayerWasKicked": "{0} ha sido expulsado.",
   "KickedFromServer": "Expulsado del servidor. Razón : {0}",
   "RespawnPlayer": "Reaparecer Jugador",

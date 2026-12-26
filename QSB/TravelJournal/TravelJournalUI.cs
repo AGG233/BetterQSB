@@ -114,6 +114,14 @@ public partial class TravelJournalManager
 		{
 			if (Keyboard.current != null && Keyboard.current[Key.Escape].wasPressedThisFrame)
 			{
+				if (IsTextInputFocused())
+				{
+					if (string.IsNullOrEmpty(Input.compositionString))
+					{
+						ClearTextFocus();
+					}
+					return;
+				}
 				CloseJournalInternal();
 				return;
 			}
@@ -255,9 +263,16 @@ public partial class TravelJournalManager
 		{
 			line = text;
 		}
-		if (line.Length > 34)
+		const int maxDisplayWidth = 26;
+		var width = 0;
+		for (var i = 0; i < line.Length; i++)
 		{
-			line = line.Substring(0, 34) + "…";
+			var charWidth = line[i] >= 0x1100 ? 2 : 1;
+			if (width + charWidth > maxDisplayWidth)
+			{
+				return line.Substring(0, i) + "…";
+			}
+			width += charWidth;
 		}
 		return line;
 	}
@@ -557,6 +572,7 @@ public partial class TravelJournalManager
 		vlg.childForceExpandHeight = false;
 
 		var title = OWUIFactory.CreateText(col, "Snippet", "", 19, OWUITheme.SoftWhite, TextAnchor.UpperLeft, FontStyle.Bold);
+		title.horizontalOverflow = HorizontalWrapMode.Wrap;
 		title.verticalOverflow = VerticalWrapMode.Truncate;
 		title.gameObject.AddComponent<LayoutElement>().preferredHeight = 28f;
 

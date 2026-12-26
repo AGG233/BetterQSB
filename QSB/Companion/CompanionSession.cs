@@ -121,7 +121,7 @@ internal static class CompanionSession
 		}
 		var all = QSBPlayerManager.PlayerList.All(p => IsCompanion(p.PlayerId));
 		if (all && !_warned)
-			PlayerStatusHUD.Notify(Chinese ? "全员陪玩，至少一人关闭陪玩模式才能推进线索" : "All companions. Disable one companion mode for discoveries.");
+			PlayerStatusHUD.Notify(Chinese ? "全员处于无剧透模式，至少一人关闭后才能推进线索" : "All players are in spoiler-free mode. Disable one for discoveries.");
 		_warned = all;
 	}
 

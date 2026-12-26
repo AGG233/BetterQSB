@@ -384,9 +384,9 @@ public class MenuManager : MonoBehaviour, IAddComponentOnStart
 		var enabled = CompanionSession.Enabled;
 		if (CompanionSession.Chinese)
 		{
-			return enabled ? "无剧透陪玩模式：开启" : "无剧透陪玩模式：关闭";
+			return enabled ? "无剧透模式：开启" : "无剧透模式：关闭";
 		}
-		return enabled ? "COMPANION MODE: ON" : "COMPANION MODE: OFF";
+		return enabled ? "SPOILER-FREE MODE: ON" : "SPOILER-FREE MODE: OFF";
 	}
 
 	public void RefreshCompanionModeButton()

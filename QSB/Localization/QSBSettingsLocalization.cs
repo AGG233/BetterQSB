@@ -3,7 +3,9 @@ using System.Collections.Generic;
 using System.Reflection;
 using OWML.Common;
 using OWML.Common.Interfaces;
+using QSB.UI;
 using QSB.Utility;
+using UnityEngine.UI;
 
 namespace QSB.Localization;
 
@@ -39,9 +41,9 @@ public static class QSBSettingsLocalization
 		("Always Show Planet Icons", "始终显示星球图标"),
 		("If disabled, the planet icon shown for each player will be replaced by a question mark (?) in thematically appropriate situations.", "关闭后，在涉及剧透或特殊剧情场景中，玩家所在星球的图标会以问号（?）替代显示。"),
 		("Extra Artifacts", "额外文物"),
-		("Extra Stranger Artifacts", "陌生人额外文物"),
-		("THE HOST DECIDES THIS FOR EVERYONE. Makes every artifact in the Stranger pickable multiple times, so larger groups can all take one. The artifact still looks like a single artifact until all of its uses are taken. Changes apply immediately. Each spot holds 5 uses.", "由房主统一决定。使陌生人中的每件文物均可重复拾取，方便多人队伍每人拿取一件。在全部次数用完前，外观仍显示为单件文物；更改会立即生效，每个点位可使用 5 次。"),
-		("Spectate", "观战与陪玩"),
+		("Extra DLC Artifacts", "DLC额外文物"),
+		("THE HOST DECIDES THIS FOR EVERYONE. Makes every artifact in the DLC pickable multiple times, so larger groups can all take one. The artifact still looks like a single artifact until all of its uses are taken. Changes apply immediately. Each spot holds 5 uses.", "由房主统一决定。使 DLC 中的每件文物均可重复拾取，方便多人队伍每人拿取一件。在全部次数用完前，外观仍显示为单件文物；更改会立即生效，每个点位可使用 5 次。"),
+		("Spectate", "观战设置"),
 		("Spectate: Follow Target View", "观战：跟随目标视角"),
 		("If enabled, spectating starts by following the target player's own view direction. Press T while spectating to switch between following their view and a free-look camera at any time.", "开启后，进入观战时默认跟随目标玩家的视角朝向。观战期间随时按 T 可在跟随视角与自由视角间切换。"),
 		("Text Chat Input", "启用文字聊天输入"),
@@ -106,10 +108,19 @@ public static class QSBSettingsLocalization
 		("Green", "绿色")
 	};
 
-	// Stock QSB 1.5.1 jetpackType tooltip included a trailing space; keep an alias so legacy config.json entries still translate.
+	// Legacy aliases so pre-existing config.json entries still translate cleanly without spoiler wording.
 	private static readonly (string English, string Chinese)[] LegacyEnglishAliases =
 	{
-		("The variation of texture to use for the bedroll on your suited model. ", "穿着宇航服时背包睡袋所使用的贴图样式。")
+		("The variation of texture to use for the bedroll on your suited model. ", "穿着宇航服时背包睡袋所使用的贴图样式。"),
+		("Extra Stranger Artifacts", "DLC额外文物"),
+		("THE HOST DECIDES THIS FOR EVERYONE. Makes every artifact in the Stranger pickable multiple times, so larger groups can all take one. The artifact still looks like a single artifact until all of its uses are taken. Changes apply immediately. Each spot holds 5 uses.", "由房主统一决定。使 DLC 中的每件文物均可重复拾取，方便多人队伍每人拿取一件。在全部次数用完前，外观仍显示为单件文物；更改会立即生效，每个点位可使用 5 次。")
+	};
+
+	private static readonly (string OldChinese, string NewChinese, string English)[] LegacyChineseAliases =
+	{
+		("陌生人额外文物", "DLC额外文物", "Extra DLC Artifacts"),
+		("由房主统一决定。使陌生人中的每件文物均可重复拾取，方便多人队伍每人拿取一件。在全部次数用完前，外观仍显示为单件文物；更改会立即生效，每个点位可使用 5 次。", "由房主统一决定。使 DLC 中的每件文物均可重复拾取，方便多人队伍每人拿取一件。在全部次数用完前，外观仍显示为单件文物；更改会立即生效，每个点位可使用 5 次。", "THE HOST DECIDES THIS FOR EVERYONE. Makes every artifact in the DLC pickable multiple times, so larger groups can all take one. The artifact still looks like a single artifact until all of its uses are taken. Changes apply immediately. Each spot holds 5 uses."),
+		("观战与陪玩", "观战设置", "Spectate")
 	};
 
 	public static void Apply(IModTranslations menuTranslations)
@@ -152,6 +163,20 @@ public static class QSBSettingsLocalization
 			foreach (var pair in LegacyEnglishAliases)
 			{
 				chineseTable[pair.English] = pair.Chinese;
+				if (pair.Chinese == "DLC额外文物")
+				{
+					fallbackEnglishTable[pair.English] = "Extra DLC Artifacts";
+				}
+				else if (pair.English.Contains("in the Stranger"))
+				{
+					fallbackEnglishTable[pair.English] = "THE HOST DECIDES THIS FOR EVERYONE. Makes every artifact in the DLC pickable multiple times, so larger groups can all take one. The artifact still looks like a single artifact until all of its uses are taken. Changes apply immediately. Each spot holds 5 uses.";
+				}
+			}
+
+			foreach (var pair in LegacyChineseAliases)
+			{
+				chineseTable[pair.OldChinese] = pair.NewChinese;
+				fallbackEnglishTable[pair.OldChinese] = pair.English;
 			}
 
 			foreach (var pair in OptionPairs)
@@ -163,6 +188,125 @@ public static class QSBSettingsLocalization
 		{
 			DebugLog.DebugWrite($"QSBSettingsLocalization: failed to apply settings translations: {ex.Message}", MessageType.Warning);
 		}
+	}
+
+	private static readonly Dictionary<string, string> EnglishToChinese = BuildMap(toChinese: true);
+	private static readonly Dictionary<string, string> ChineseToEnglish = BuildMap(toChinese: false);
+
+	private static Dictionary<string, string> BuildMap(bool toChinese)
+	{
+		var map = new Dictionary<string, string>(StringComparer.Ordinal);
+		foreach (var pair in ConfigPairs)
+		{
+			var key = toChinese ? pair.English : pair.Chinese;
+			var val = toChinese ? pair.Chinese : pair.English;
+			map[key] = val;
+		}
+		foreach (var pair in LegacyEnglishAliases)
+		{
+			if (toChinese)
+			{
+				map[pair.English] = pair.Chinese;
+			}
+			else if (!map.ContainsKey(pair.Chinese))
+			{
+				map[pair.Chinese] = pair.English;
+			}
+		}
+		foreach (var pair in LegacyChineseAliases)
+		{
+			map[pair.OldChinese] = toChinese ? pair.NewChinese : pair.English;
+		}
+		foreach (var pair in OptionPairs)
+		{
+			var key = toChinese ? pair.English : pair.Chinese;
+			var val = toChinese ? pair.Chinese : pair.English;
+			map[key] = val;
+		}
+		return map;
+	}
+
+	public static void RefreshActiveModMenus()
+	{
+		try
+		{
+			var menuHelper = QSBCore.Helper?.MenuHelper;
+			if (menuHelper == null)
+			{
+				return;
+			}
+
+			var field = menuHelper.GetType().GetField(
+				"ModSettingsMenus",
+				BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
+			if (field?.GetValue(null) is not List<(IModBehaviour, Menu)> list)
+			{
+				return;
+			}
+
+			var toChinese = TextTranslation.Get()?.GetLanguage() == TextTranslation.Language.CHINESE_SIMPLE;
+			var tooltipField = typeof(MenuOption).GetField(
+				"_overrideTooltipText",
+				BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public);
+
+			for (var i = 0; i < list.Count; i++)
+			{
+				var (mod, menu) = list[i];
+				if (mod == null || menu == null || mod.GetType() != typeof(QSBCore))
+				{
+					continue;
+				}
+
+				var texts = menu.GetComponentsInChildren<Text>(true);
+				for (var t = 0; t < texts.Length; t++)
+				{
+					var text = texts[t];
+					if (text == null || text.GetComponentInParent<QSBKeyRebindingElement>() != null)
+					{
+						continue;
+					}
+					if (TryTranslate(text.text, toChinese, out var translated))
+					{
+						text.text = translated;
+						OWUIFactory.RefreshTextFont(text);
+					}
+				}
+
+				if (tooltipField == null)
+				{
+					continue;
+				}
+
+				var options = menu.GetComponentsInChildren<MenuOption>(true);
+				for (var o = 0; o < options.Length; o++)
+				{
+					var opt = options[o];
+					if (opt == null || opt is QSBKeyRebindingElement)
+					{
+						continue;
+					}
+					if (tooltipField.GetValue(opt) is string tip && TryTranslate(tip, toChinese, out var translatedTip))
+					{
+						tooltipField.SetValue(opt, translatedTip);
+					}
+				}
+			}
+		}
+		catch (Exception ex)
+		{
+			DebugLog.DebugWrite($"QSBSettingsLocalization: failed to refresh active menus: {ex.Message}", MessageType.Warning);
+		}
+	}
+
+	private static bool TryTranslate(string text, bool toChinese, out string translated)
+	{
+		translated = null;
+		if (string.IsNullOrEmpty(text))
+		{
+			return false;
+		}
+		var map = toChinese ? EnglishToChinese : ChineseToEnglish;
+		return map.TryGetValue(text, out translated) && translated != text;
 	}
 
 	private static Dictionary<string, string> GetOrCreateLanguageTable(
