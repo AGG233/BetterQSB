@@ -133,5 +133,29 @@ class VoicePlaybackTest
 		Drain(playback, 320);
 		playback.Tick(.13f);
 		Check(IncomingCount(playback) == 0 && NextSequence(playback) == 105, "reordered packets finish in order");
+
+		// Out-of-order first packet within initial jitter delay must not be dropped.
+		var go2 = new UnityEngine.GameObject("voice2");
+		var source2 = go2.AddComponent<UnityEngine.AudioSource>();
+		var playback2 = go2.AddComponent<VoicePlayback>();
+		playback2.Init(2, false);
+		playback2.Enqueue(101, payload, 0f);
+		playback2.Enqueue(100, payload, 0.01f);
+		Check(NextSequence(playback2) == 100 && IncomingCount(playback2) == 2,
+			"earlier first packet arriving inside jitter delay is kept");
+		playback2.Tick(0.08f);
+		Check(NextSequence(playback2) == 102 && IncomingCount(playback2) == 0,
+			"out-of-order first packets play in sequence");
+
+		// Mid-stream output sample rate change rebuilds DSP even while AudioSource is playing.
+		source2.isPlaying = true;
+		UnityEngine.AudioSettings.outputSampleRate = 44100;
+		playback2.Enqueue(102, payload, 0.10f);
+		playback2.Tick(0.10f);
+		var dspRate = (int)typeof(VoicePlayback).GetField("_dspRate", Private).GetValue(playback2);
+		var step = (double)typeof(VoicePlayback).GetField("_resampleStep", Private).GetValue(playback2);
+		Check(dspRate == 44100 && Math.Abs(step - (16000.0 / 44100.0)) < 1e-6,
+			"mid-stream output sample rate change rebuilds DSP");
+		UnityEngine.AudioSettings.outputSampleRate = 48000;
 	}
 }

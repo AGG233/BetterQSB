@@ -175,6 +175,7 @@ public class RadioBeacon : MonoBehaviour, IAddComponentOnStart
 		Keys.Clear();
 		RecipientIds.Clear();
 		HideCards();
+		DestroyCards();
 		_pendingWorldReset = false;
 		_pendingRespawnReset = false;
 		_nextRevision = 0;
@@ -1207,7 +1208,8 @@ public class RadioBeacon : MonoBehaviour, IAddComponentOnStart
 
 			var hasBeacon = TryGetBeaconState(player.PlayerId, now, out var active, out var remaining, out _);
 			var speaking = IsSpeaking(player.PlayerId, now);
-			if (!_overlayOpen && !speaking && !active) continue;
+			// Regular top-left card only shows active SOS distress beacons; speaking indicators live in PlayerBox.
+			if (!_overlayOpen && !active) continue;
 			Contacts.Add(new Contact
 			{
 				Player = player,
@@ -1228,6 +1230,7 @@ public class RadioBeacon : MonoBehaviour, IAddComponentOnStart
 			|| CompanionSession.BlockShortcuts)
 		{
 			HideCards();
+		DestroyCards();
 			return;
 		}
 
@@ -1235,6 +1238,7 @@ public class RadioBeacon : MonoBehaviour, IAddComponentOnStart
 		if (!TryGetLocalReady(out var local, now))
 		{
 			HideCards();
+		DestroyCards();
 			return;
 		}
 
@@ -1246,21 +1250,27 @@ public class RadioBeacon : MonoBehaviour, IAddComponentOnStart
 
 		if (showRegular)
 		{
-			_regularCard ??= CreateCard(CommsHudHost.TopLeftColumn, "CommsReadoutCard", isOverlay: false);
+			if (_regularCard == null || _regularCard.Root == null)
+			{
+				_regularCard = CreateCard(CommsHudHost.TopLeftColumn, "CommsReadoutCard", isOverlay: false);
+			}
 			_regularCard.Root.transform.SetAsLastSibling();
 			UpdateCard(_regularCard, local, now, isOverlay: false);
 		}
-		else if (_regularCard != null)
+		else if (_regularCard != null && _regularCard.Root != null)
 		{
 			_regularCard.Root.SetActive(false);
 		}
 
 		if (showOverlay)
 		{
-			_overlayCard ??= CreateCard(CommsHudHost.TopCenterSlot, "CommsBandOverlayCard", isOverlay: true);
+			if (_overlayCard == null || _overlayCard.Root == null)
+			{
+				_overlayCard = CreateCard(CommsHudHost.TopCenterSlot, "CommsBandOverlayCard", isOverlay: true);
+			}
 			UpdateCard(_overlayCard, local, now, isOverlay: true);
 		}
-		else if (_overlayCard != null)
+		else if (_overlayCard != null && _overlayCard.Root != null)
 		{
 			_overlayCard.Root.SetActive(false);
 		}

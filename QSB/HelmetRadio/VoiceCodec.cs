@@ -20,7 +20,11 @@ internal static class VoiceCodec
 			_encoder = OpusEncoder.Create(16000, 1, OpusApplication.OPUS_APPLICATION_VOIP);
 			_encoder.Bitrate = 24000;
 			_encoder.Complexity = 5;
+			_encoder.SignalType = OpusSignal.OPUS_SIGNAL_VOICE;
+			_encoder.UseInbandFEC = true;
+			_encoder.PacketLossPercent = 10;
 		}
+
 		var count = _encoder.Encode(samples, 0, 320, Buffer, 0, Buffer.Length);
 		var packet = new byte[count];
 		Array.Copy(Buffer, packet, count);
@@ -37,10 +41,50 @@ internal static class VoiceCodec
 			{
 				return false;
 			}
+
 			try
 			{
 				_decoder ??= OpusDecoder.Create(16000, 1);
 				return _decoder.Decode(bytes, 0, bytes.Length, samples, 0, 320, false) == 320;
+			}
+			catch (Exception)
+			{
+				_decoder = null;
+				return false;
+			}
+		}
+
+		/// <summary>Recovers a missing frame using Opus in-band FEC from the following packet when available.</summary>
+		internal bool DecodeFec(byte[] nextPacketBytes, float[] samples)
+		{
+			if (nextPacketBytes == null || nextPacketBytes.Length is 0 or > 160 || samples.Length < 320)
+			{
+				return false;
+			}
+
+			try
+			{
+				_decoder ??= OpusDecoder.Create(16000, 1);
+				return _decoder.Decode(nextPacketBytes, 0, nextPacketBytes.Length, samples, 0, 320, true) == 320;
+			}
+			catch (Exception)
+			{
+				_decoder = null;
+				return false;
+			}
+		}
+
+		/// <summary>Generates a smooth Opus native Packet Loss Concealment (PLC) frame.</summary>
+		internal bool DecodePlc(float[] samples)
+		{
+			if (samples.Length < 320 || _decoder == null)
+			{
+				return false;
+			}
+
+			try
+			{
+				return _decoder.Decode((byte[])null, 0, 0, samples, 0, 320, false) == 320;
 			}
 			catch (Exception)
 			{

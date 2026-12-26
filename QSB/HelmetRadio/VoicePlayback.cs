@@ -6,10 +6,39 @@ using UnityEngine;
 namespace QSB.HelmetRadio;
 
 /// <summary>
-/// One received voice stream (a sender on one channel). Network packets are ordered,
-/// de-duplicated and concealed on the main thread into a 16 kHz PCM ring; the audio handler
-/// resamples to the output rate and applies real-time filtering, compression, reverb and a
-/// limiter to the decoded microphone signal.
+/// Multi-dimensional routing & acoustic parameters for one direction of a voice path.
+/// </summary>
+public struct RadioPath
+{
+	public bool Allowed;
+	public bool Spatial;
+	public bool HelmetComms;
+	public bool Dream;
+	public bool Dead;
+	public bool Credits;
+	public float Gain;
+	public float Interference;
+	public float BlackHole;
+	public float WhiteHole;
+	public float SunCorona;
+	public float GiantsDeepAtmo;
+	public float GiantsDeepWater;
+	public float GiantsDeepStorm;
+	public float Bramble;
+	public float QuantumWarp;
+	public float MemoryRewind;
+	public float MemoryRewindProgress;
+	public float DeathBurst;
+	public float WakeUpRecovery;
+}
+
+/// <summary>
+/// One received voice stream (or local mic loopback monitor). Network packets are ordered,
+/// de-duplicated, and recovered with Opus in-band FEC / native PLC into a 16 kHz PCM ring;
+/// the audio callback resamples to output rate and applies multi-dimensional continuous
+/// environmental acoustics (black-hole redshift, white-hole blueshift, sun corona, Giant's
+/// Deep atmosphere/underwater/storm, ATP memory rewind, afterlife ghost echo) without ever
+/// chopping speech into random silent cutouts.
 /// </summary>
 public class VoicePlayback : MonoBehaviour
 {
@@ -23,9 +52,9 @@ public class VoicePlayback : MonoBehaviour
 	private const int RingMask = RingCapacity - 1;
 	private const int MaxIncomingFrames = 32;
 	private const int MaxConcealFrames = 8;
-	private const int PlaybackTargetSamples = 3 * FrameSamples; // 60 ms audio cushion on top of the 80 ms jitter delay
+	private const int PlaybackTargetSamples = 3 * FrameSamples; // 60 ms cushion on top of 80 ms jitter delay
 	private const int PlcWaitSamples = FrameSamples;
-	private const float IdleTimeout = 0.12f;
+	private const float IdleTimeout = 0.14f;
 
 	internal uint Sender { get; private set; }
 	internal bool PrivateChannel { get; private set; }
@@ -57,76 +86,107 @@ public class VoicePlayback : MonoBehaviour
 	private int _writeIndex;
 	private int _readIndex;
 
-	// Shared between main and audio thread.
+	// Shared between main thread and audio thread.
 	private volatile bool _dropOutput = true;
+	private volatile float _outputLevel;
 	private volatile float _targetGain;
+	private volatile float _targetEffectScale = 1f;
+	private volatile float _targetHelmet;
 	private volatile float _targetInterference;
 	private volatile float _targetDream;
 	private volatile float _targetDead;
+	private volatile float _targetCredits;
+	private volatile float _targetBlackHole;
+	private volatile float _targetWhiteHole;
+	private volatile float _targetSunCorona;
+	private volatile float _targetGdAtmo;
+	private volatile float _targetGdWater;
+	private volatile float _targetGdStorm;
+	private volatile float _targetBramble;
+	private volatile float _targetQuantum;
+	private volatile float _targetMemRewind;
+	private volatile float _targetMemProg;
+	private volatile float _targetDeathBurst;
+	private volatile float _targetWakeUp;
 
 	// Audio-thread only DSP state.
 	private int _dspRate = 48000;
-	private float _rateScale = 1f;
 	private double _resampleStep = 1.0 / 3.0;
 	private double _resampleFrac;
 	private float _resampleCur;
 	private float _resampleNext;
 	private bool _resampleHaveCur;
 	private bool _resampleHaveNext;
-	private float _hpCoef;
-	private float _hpPrevIn;
-	private float _hpPrevOut;
-	private float _lpState;
-	private float _compAttack;
-	private float _compRelease;
-	private float _compEnv;
+
+	// Smoothed parameters.
 	private float _paramSmooth;
 	private float _gainSmooth;
-	private float _gateSmooth;
+	private float _compAttack;
+	private float _compRelease;
 	private float _limRelease;
-	private float _limEnv;
 	private float _gainCur;
+	private float _effectCur = 1f;
+	private float _helmetCur;
 	private float _interfCur;
 	private float _dreamCur;
 	private float _deadCur;
+	private float _creditsCur;
+	private float _bhCur;
+	private float _whCur;
+	private float _sunCur;
+	private float _gdAtmoCur;
+	private float _gdWaterCur;
+	private float _gdStormCur;
+	private float _brambleCur;
+	private float _quantumCur;
+	private float _memRewCur;
+	private float _memProgCur;
+	private float _burstCur;
+	private float _wakeUpCur;
+
+	// Pitch shifter (dual overlapping delay line, ~64 ms window).
+	private float[] _pitchBuf;
+	private int _pitchMask;
+	private int _pitchWrite;
+	private float _pitchPhase;
+	private float _pitchWindowSamples = 2048f;
+
+	// Modulation delay line (white-hole shimmer, tornado phaser, quantum sweep, memory comb).
+	private float[] _modBuf;
+	private int _modMask;
+	private int _modWrite;
+	private float _lfoPhase;
+	private float _ripplePhase;
+	private float _humPhase;
+	private uint _noiseSeed = 0x9E3779B9u;
+
+	// Filters & dynamics.
+	private float _hpPrevIn;
+	private float _hpPrevOut;
+	private float _lpState1;
+	private float _lpState2;
+	private float _rfNoiseLp;
+	private float _compEnv;
+	private float _limEnv;
 	private float _wetCur;
-	private float _gateCur = 1f;
-	private float _gateTarget = 1f;
-	private float _gateTimer;
-	private uint _gateSeed = 0x9E3779B9u;
-	private float _combDamp0;
-	private float _combDamp1;
-	private float _combDamp2;
-	private float _combDamp3;
-	private float[] _comb0;
-	private float[] _comb1;
-	private float[] _comb2;
-	private float[] _comb3;
-	private float[] _ap0;
-	private float[] _ap1;
-	private int _combIdx0;
-	private int _combIdx1;
-	private int _combIdx2;
-	private int _combIdx3;
-	private int _apIdx0;
-	private int _apIdx1;
+
+	// 4-comb + 2-allpass Schroeder reverb.
+	private float _combDamp0, _combDamp1, _combDamp2, _combDamp3;
+	private float[] _comb0, _comb1, _comb2, _comb3;
+	private float[] _ap0, _ap1;
+	private int _combIdx0, _combIdx1, _combIdx2, _combIdx3;
+	private int _apIdx0, _apIdx1;
 
 	internal void Init(uint sender, bool privateChannel)
 	{
-		if (_initialized)
-		{
-			return;
-		}
+		if (_initialized) return;
 
 		Sender = sender;
 		PrivateChannel = privateChannel;
 		_initialized = true;
 		gameObject.name = "QSB_RadioVoice_" + sender + (privateChannel ? "_private" : "_public");
 		_source = GetComponent<AudioSource>();
-		if (_source == null)
-		{
-			_source = gameObject.AddComponent<AudioSource>();
-		}
+		if (_source == null) _source = gameObject.AddComponent<AudioSource>();
 
 		_silenceClip = AudioClip.Create("QSB_RadioSilence", FrameSamples, 1, SampleRate, false);
 		_silenceClip.SetData(new float[FrameSamples], 0);
@@ -141,50 +201,93 @@ public class VoicePlayback : MonoBehaviour
 		_source.rolloffMode = AudioRolloffMode.Linear;
 		_source.minDistance = 1.5f;
 		_source.maxDistance = 40f;
-		_source.bypassEffects = false; // The playback PCM stream is supplied by OnAudioFilterRead.
+		_source.bypassEffects = false;
 		_source.bypassListenerEffects = true;
 		_source.bypassReverbZones = true;
 
 		var rate = AudioSettings.outputSampleRate;
-		if (rate <= 0)
-		{
-			rate = 48000;
-		}
-
+		if (rate <= 0) rate = 48000;
 		_dspRate = rate;
 		AllocateDsp(rate);
 	}
 
-	/// <summary>Applies the routed path for this frame. Disallowed paths stop and release the stream immediately.</summary>
+	/// <summary>Legacy overload retained for test/caller compatibility.</summary>
 	internal void SetPath(bool allowed, bool spatial, float gain, float interference, bool dream, bool dead, Vector3 worldPosition)
 	{
-		if (!allowed)
+		SetPath(new RadioPath
+		{
+			Allowed = allowed,
+			Spatial = spatial,
+			HelmetComms = !spatial && !dead,
+			Dream = dream,
+			Dead = dead,
+			Gain = gain,
+			Interference = interference
+		}, 1f, 1f, worldPosition);
+	}
+
+	/// <summary>Applies the full multi-dimensional acoustic path for this frame.</summary>
+	internal void SetPath(RadioPath path, float masterVolume, float effectStrength, Vector3 worldPosition)
+	{
+		if (!path.Allowed)
 		{
 			StopAndClear();
 			return;
 		}
 
-		if (!_initialized)
-		{
-			return;
-		}
+		if (!_initialized) return;
 
-		var blend = spatial ? 1f : 0f;
+		var blend = path.Spatial ? 1f : 0f;
 		if (!Mathf.Approximately(_source.spatialBlend, blend))
 		{
 			_source.spatialBlend = blend;
 		}
 
-		if (spatial)
+		if (path.Spatial)
 		{
 			transform.position = worldPosition;
 		}
 
-		_targetGain = Mathf.Clamp(gain, 0f, 4f);
-		_targetInterference = Mathf.Clamp01(interference);
-		_targetDream = dream ? 1f : 0f;
-		_targetDead = dead ? 1f : 0f;
+		_targetGain = Mathf.Clamp(path.Gain * masterVolume, 0f, 4f);
+		_targetEffectScale = path.Credits ? 0f : Mathf.Clamp01(effectStrength);
+		_targetHelmet = path.HelmetComms ? 1f : 0f;
+		_targetInterference = Mathf.Clamp01(path.Interference);
+		_targetDream = path.Dream ? 1f : 0f;
+		_targetDead = path.Dead ? 1f : 0f;
+		_targetCredits = path.Credits ? 1f : 0f;
+		_targetBlackHole = Mathf.Clamp01(path.BlackHole);
+		_targetWhiteHole = Mathf.Clamp01(path.WhiteHole);
+		_targetSunCorona = Mathf.Clamp01(path.SunCorona);
+		_targetGdAtmo = Mathf.Clamp01(path.GiantsDeepAtmo);
+		_targetGdWater = Mathf.Clamp01(path.GiantsDeepWater);
+		_targetGdStorm = Mathf.Clamp01(path.GiantsDeepStorm);
+		_targetBramble = Mathf.Clamp01(path.Bramble);
+		_targetQuantum = Mathf.Clamp01(path.QuantumWarp);
+		_targetMemRewind = Mathf.Clamp01(path.MemoryRewind);
+		_targetMemProg = Mathf.Clamp01(path.MemoryRewindProgress);
+		_targetDeathBurst = Mathf.Clamp01(path.DeathBurst);
+		_targetWakeUp = Mathf.Clamp01(path.WakeUpRecovery);
 	}
+
+	/// <summary>Directly writes one processed 16 kHz 320-sample frame for local mic loopback testing.</summary>
+	internal void PushLocalMonitorFrame(float[] frame16k, float masterVolume)
+	{
+		if (!_initialized || frame16k == null || frame16k.Length < FrameSamples) return;
+
+		_targetGain = Mathf.Clamp(masterVolume, 0f, 2f);
+		_targetEffectScale = 0f;
+		_targetCredits = 1f;
+		_source.spatialBlend = 0f;
+		EnsureSourcePlaying();
+		if (FreeSamples() >= FrameSamples)
+		{
+			WriteFrame(frame16k);
+		}
+	}
+
+	internal int MonitorBufferedSamples => BufferedSamples();
+	internal bool IsMonitorRingEmpty => IsRingEmpty();
+	internal float OutputLevel => _dropOutput ? 0f : _outputLevel;
 
 	/// <summary>Queues one validated, non-duplicate voice packet.</summary>
 	internal void Enqueue(ushort sequence, byte[] payload, float now)
@@ -206,38 +309,32 @@ public class VoicePlayback : MonoBehaviour
 		}
 		else if (_hasNext && SeqDiff(sequence, _nextSeq) < 0)
 		{
-			return;
-		}
-
-		for (var i = 0; i < _incoming.Count; i++)
-		{
-			if (_incoming[i].Sequence == sequence)
+			var back = SeqDiff(sequence, _nextSeq);
+			if (now < _playStartTime && back >= -MaxIncomingFrames)
+			{
+				_nextSeq = sequence;
+			}
+			else
 			{
 				return;
 			}
 		}
 
-		if (_incoming.Count >= MaxIncomingFrames)
+		for (var i = 0; i < _incoming.Count; i++)
 		{
-			return;
+			if (_incoming[i].Sequence == sequence) return;
 		}
+
+		if (_incoming.Count >= MaxIncomingFrames) return;
 
 		_incoming.Add(new IncomingFrame { Sequence = sequence, Payload = payload });
 		_lastPacketTime = now;
 	}
 
-	/// <summary>Main-thread clock: releases de-duplicated frames into the audio ring after the 80 ms jitter delay.</summary>
 	internal void Tick(float now)
 	{
-		if (!_initialized || !_started)
-		{
-			return;
-		}
-
-		if (now < _playStartTime)
-		{
-			return;
-		}
+		if (!_initialized || !_started) return;
+		if (now < _playStartTime) return;
 
 		if (_incoming.Count == 0 && IsRingEmpty() && now - _lastPacketTime > IdleTimeout)
 		{
@@ -280,12 +377,9 @@ public class VoicePlayback : MonoBehaviour
 					Array.Copy(_decodeBuffer, _lastFrame, FrameSamples);
 					_hasLastFrame = true;
 					_concealDecay = 1f;
-					if (!WriteFrame(_lastFrame))
-					{
-						break;
-					}
+					if (!WriteFrame(_lastFrame)) break;
 				}
-				else if (!WritePlcFrame())
+				else if (!WritePlcFrame(null))
 				{
 					break;
 				}
@@ -298,25 +392,16 @@ public class VoicePlayback : MonoBehaviour
 			{
 				if (bestDiff > MaxConcealFrames)
 				{
-					// A long outage is a new start, not a reason to stretch stale audio.
 					_nextSeq = _incoming[bestIndex].Sequence;
 					_hasLastFrame = false;
 					_concealDecay = 1f;
 					continue;
 				}
 
-				// A later packet is already here, but the missing one may still be
-				// in flight. Keep waiting while decoded audio covers the gap; only
-				// conceal once the buffer is nearly empty.
-				if (BufferedSamples() > PlcWaitSamples)
-				{
-					break;
-				}
+				if (BufferedSamples() > PlcWaitSamples) break;
 
-				if (!WritePlcFrame())
-				{
-					break;
-				}
+				var fecNext = bestDiff == 1 ? _incoming[bestIndex].Payload : null;
+				if (!WritePlcFrame(fecNext)) break;
 
 				_nextSeq = unchecked((ushort)(_nextSeq + 1));
 				continue;
@@ -326,19 +411,13 @@ public class VoicePlayback : MonoBehaviour
 		}
 	}
 
-	/// <summary>Stops output and drops pending audio; the next burst starts fresh after the jitter delay.</summary>
 	internal void StopAndClear()
 	{
-		if (!_initialized)
-		{
-			return;
-		}
+		if (!_initialized) return;
 
 		_dropOutput = true;
-		if (_source != null && _source.isPlaying)
-		{
-			_source.Stop();
-		}
+		_outputLevel = 0f;
+		if (_source != null && _source.isPlaying) _source.Stop();
 
 		_incoming.Clear();
 		_started = false;
@@ -351,14 +430,11 @@ public class VoicePlayback : MonoBehaviour
 		_needsReset = true;
 	}
 
-	/// <summary>Immediate release used on disconnect and channel switches.</summary>
 	internal void ReleaseNow()
 	{
 		_dropOutput = true;
-		if (_source != null && _source.isPlaying)
-		{
-			_source.Stop();
-		}
+		_outputLevel = 0f;
+		if (_source != null && _source.isPlaying) _source.Stop();
 
 		_incoming.Clear();
 		_started = false;
@@ -368,11 +444,8 @@ public class VoicePlayback : MonoBehaviour
 	private void OnDestroy()
 	{
 		_dropOutput = true;
-		if (_source != null && _source.isPlaying)
-		{
-			_source.Stop();
-		}
-
+		_outputLevel = 0f;
+		if (_source != null && _source.isPlaying) _source.Stop();
 		if (_silenceClip != null)
 		{
 			Destroy(_silenceClip);
@@ -384,41 +457,21 @@ public class VoicePlayback : MonoBehaviour
 	}
 
 	private static int SeqDiff(ushort a, ushort b) => unchecked((short)(a - b));
-
-	private bool IsRingEmpty()
-	{
-		return _writeIndex == Volatile.Read(ref _readIndex);
-	}
-
-	private int FreeSamples()
-	{
-		return RingCapacity - (_writeIndex - Volatile.Read(ref _readIndex));
-	}
-
-	private int BufferedSamples()
-	{
-		return _writeIndex - Volatile.Read(ref _readIndex);
-	}
+	private bool IsRingEmpty() => _writeIndex == Volatile.Read(ref _readIndex);
+	private int FreeSamples() => RingCapacity - (_writeIndex - Volatile.Read(ref _readIndex));
+	private int BufferedSamples() => _writeIndex - Volatile.Read(ref _readIndex);
 
 	private void PruneLate()
 	{
 		for (var i = _incoming.Count - 1; i >= 0; i--)
 		{
-			if (SeqDiff(_incoming[i].Sequence, _nextSeq) < 0)
-			{
-				_incoming.RemoveAt(i);
-			}
+			if (SeqDiff(_incoming[i].Sequence, _nextSeq) < 0) _incoming.RemoveAt(i);
 		}
 	}
 
 	private bool WriteFrame(float[] frame)
 	{
-		var free = FreeSamples();
-		if (free < FrameSamples)
-		{
-			return false;
-		}
-
+		if (FreeSamples() < FrameSamples) return false;
 		var write = _writeIndex;
 		for (var i = 0; i < FrameSamples; i++)
 		{
@@ -429,16 +482,32 @@ public class VoicePlayback : MonoBehaviour
 		return true;
 	}
 
-	private bool WritePlcFrame()
+	private bool WritePlcFrame(byte[] nextPacketForFec)
 	{
+		// Prefer Opus in-band FEC if the immediate next packet already arrived;
+		// otherwise use Opus native PLC for natural pitch-coherent concealment.
+		if (nextPacketForFec != null && _decoder.DecodeFec(nextPacketForFec, _plcFrame))
+		{
+			Array.Copy(_plcFrame, _lastFrame, FrameSamples);
+			_hasLastFrame = true;
+			_concealDecay = 1f;
+			return WriteFrame(_plcFrame);
+		}
+
+		if (_decoder.DecodePlc(_plcFrame))
+		{
+			_concealDecay *= 0.85f;
+			if (_concealDecay < 0.99f)
+			{
+				for (var i = 0; i < FrameSamples; i++) _plcFrame[i] *= _concealDecay;
+			}
+			return WriteFrame(_plcFrame);
+		}
+
 		if (_hasLastFrame)
 		{
-			_concealDecay *= 0.65f;
-			var gain = _concealDecay;
-			for (var i = 0; i < FrameSamples; i++)
-			{
-				_plcFrame[i] = _lastFrame[i] * gain;
-			}
+			_concealDecay *= 0.45f;
+			for (var i = 0; i < FrameSamples; i++) _plcFrame[i] = _lastFrame[i] * _concealDecay;
 		}
 		else
 		{
@@ -450,15 +519,15 @@ public class VoicePlayback : MonoBehaviour
 
 	private void EnsureSourcePlaying()
 	{
-		if (_source == null || _source.isPlaying)
-		{
-			return;
-		}
+		if (_source == null) return;
 
 		var rate = AudioSettings.outputSampleRate;
-		if (rate > 0 && rate != _dspRate)
+		var rateChanged = rate > 0 && rate != _dspRate;
+		if (_source.isPlaying && !rateChanged) return;
+
+		if (rateChanged)
 		{
-			_dspRate = rate;
+			if (_source.isPlaying) _source.Stop();
 			AllocateDsp(rate);
 		}
 
@@ -478,15 +547,22 @@ public class VoicePlayback : MonoBehaviour
 	private void AllocateDsp(int rate)
 	{
 		_dspRate = rate;
-		_rateScale = rate / 48000f;
 		_resampleStep = (double)SampleRate / rate;
-		_hpCoef = (float)(1.0 / (1.0 + 2.0 * Math.PI * 80.0 / rate));
 		_compAttack = 1f - (float)Math.Exp(-1.0 / (0.005 * rate));
-		_compRelease = 1f - (float)Math.Exp(-1.0 / (0.080 * rate));
-		_paramSmooth = 1f - (float)Math.Exp(-1.0 / (0.050 * rate));
-		_gainSmooth = 1f - (float)Math.Exp(-1.0 / (0.015 * rate));
-		_gateSmooth = 1f - (float)Math.Exp(-1.0 / (0.002 * rate));
+		_compRelease = 1f - (float)Math.Exp(-1.0 / (0.085 * rate));
+		_paramSmooth = 1f - (float)Math.Exp(-1.0 / (0.060 * rate));
+		_gainSmooth = 1f - (float)Math.Exp(-1.0 / (0.018 * rate));
 		_limRelease = (float)Math.Exp(-1.0 / (0.120 * rate));
+
+		var pitchSize = NextPow2(Math.Max(2048, (int)(rate * 0.085f)));
+		_pitchBuf = new float[pitchSize];
+		_pitchMask = pitchSize - 1;
+		_pitchWindowSamples = Math.Max(512f, rate * 0.044f); // 44 ms granular window
+
+		var modSize = NextPow2(Math.Max(1024, (int)(rate * 0.045f)));
+		_modBuf = new float[modSize];
+		_modMask = modSize - 1;
+
 		_comb0 = new float[Math.Max(1, (int)(rate * 0.0297f))];
 		_comb1 = new float[Math.Max(1, (int)(rate * 0.0371f))];
 		_comb2 = new float[Math.Max(1, (int)(rate * 0.0411f))];
@@ -494,6 +570,13 @@ public class VoicePlayback : MonoBehaviour
 		_ap0 = new float[Math.Max(1, (int)(rate * 0.0050f))];
 		_ap1 = new float[Math.Max(1, (int)(rate * 0.0017f))];
 		ResetDspState();
+	}
+
+	private static int NextPow2(int v)
+	{
+		var p = 1;
+		while (p < v) p <<= 1;
+		return p;
 	}
 
 	private void ResetDspState()
@@ -505,27 +588,42 @@ public class VoicePlayback : MonoBehaviour
 		_resampleHaveNext = false;
 		_hpPrevIn = 0f;
 		_hpPrevOut = 0f;
-		_lpState = 0f;
+		_lpState1 = 0f;
+		_lpState2 = 0f;
+		_rfNoiseLp = 0f;
 		_compEnv = 0f;
 		_limEnv = 0f;
 		_gainCur = 0f;
+		_effectCur = _targetEffectScale;
+		_helmetCur = 0f;
 		_interfCur = 0f;
 		_dreamCur = 0f;
 		_deadCur = 0f;
+		_creditsCur = 0f;
+		_bhCur = 0f;
+		_whCur = 0f;
+		_sunCur = 0f;
+		_gdAtmoCur = 0f;
+		_gdWaterCur = 0f;
+		_gdStormCur = 0f;
+		_brambleCur = 0f;
+		_quantumCur = 0f;
+		_memRewCur = 0f;
+		_memProgCur = 0f;
+		_burstCur = 0f;
+		_wakeUpCur = 0f;
 		_wetCur = 0f;
-		_gateCur = 1f;
-		_gateTarget = 1f;
-		_gateTimer = 0f;
-		_combDamp0 = 0f;
-		_combDamp1 = 0f;
-		_combDamp2 = 0f;
-		_combDamp3 = 0f;
-		_combIdx0 = 0;
-		_combIdx1 = 0;
-		_combIdx2 = 0;
-		_combIdx3 = 0;
-		_apIdx0 = 0;
-		_apIdx1 = 0;
+		_pitchWrite = 0;
+		_pitchPhase = 0f;
+		_modWrite = 0;
+		_lfoPhase = 0f;
+		_ripplePhase = 0f;
+		_humPhase = 0f;
+		_combDamp0 = _combDamp1 = _combDamp2 = _combDamp3 = 0f;
+		_combIdx0 = _combIdx1 = _combIdx2 = _combIdx3 = 0;
+		_apIdx0 = _apIdx1 = 0;
+		if (_pitchBuf != null) Array.Clear(_pitchBuf, 0, _pitchBuf.Length);
+		if (_modBuf != null) Array.Clear(_modBuf, 0, _modBuf.Length);
 		if (_comb0 != null)
 		{
 			Array.Clear(_comb0, 0, _comb0.Length);
@@ -554,119 +652,248 @@ public class VoicePlayback : MonoBehaviour
 
 	private void OnAudioFilterRead(float[] data, int channels)
 	{
-		if (data == null || channels <= 0 || _comb0 == null || _comb1 == null || _comb2 == null
-			|| _comb3 == null || _ap0 == null || _ap1 == null)
+		if (data == null || channels <= 0 || _comb0 == null || _pitchBuf == null || _modBuf == null)
 		{
-			if (data != null)
-			{
-				Array.Clear(data, 0, data.Length);
-			}
-
+			if (data != null) Array.Clear(data, 0, data.Length);
 			return;
 		}
 
 		if (_dropOutput)
 		{
+			_outputLevel = 0f;
 			Array.Clear(data, 0, data.Length);
 			return;
 		}
 
-		var targetGain = _targetGain;
-		var targetInterference = _targetInterference;
-		var targetDream = _targetDream;
-		var targetDead = _targetDead;
+		var tGain = _targetGain;
+		var tEff = _targetEffectScale;
+		var tHelmet = _targetHelmet;
+		var tInterf = _targetInterference;
+		var tDream = _targetDream;
+		var tDead = _targetDead;
+		var tCredits = _targetCredits;
+		var tBh = _targetBlackHole;
+		var tWh = _targetWhiteHole;
+		var tSun = _targetSunCorona;
+		var tGdAtmo = _targetGdAtmo;
+		var tGdWater = _targetGdWater;
+		var tGdStorm = _targetGdStorm;
+		var tBramble = _targetBramble;
+		var tQuantum = _targetQuantum;
+		var tMemRew = _targetMemRewind;
+		var tMemProg = _targetMemProg;
+		var tBurst = _targetDeathBurst;
+		var tWake = _targetWakeUp;
+
 		var frames = data.Length / channels;
 		var rate = _dspRate;
+		var invRate = 1f / rate;
 		var step = _resampleStep;
+		const float twoPi = 6.2831853f;
+		var sumSq = 0f;
 
 		for (var frame = 0; frame < frames; frame++)
 		{
+			// 1. Read & linearly resample 16 kHz ring to output sample rate.
 			if (!_resampleHaveCur)
 			{
-				if (TryReadRing(out _resampleCur))
-				{
-					_resampleHaveCur = true;
-				}
-				else
-				{
-					_resampleCur = 0f;
-					_resampleNext = 0f;
-					_resampleHaveCur = true;
-					_resampleHaveNext = true;
-				}
+				if (TryReadRing(out _resampleCur)) _resampleHaveCur = true;
+				else { _resampleCur = 0f; _resampleNext = 0f; _resampleHaveCur = true; _resampleHaveNext = true; }
 			}
-
 			if (!_resampleHaveNext)
 			{
-				if (TryReadRing(out _resampleNext))
-				{
-					_resampleHaveNext = true;
-				}
-				else
-				{
-					_resampleNext = 0f;
-					_resampleHaveNext = true;
-				}
+				if (TryReadRing(out _resampleNext)) _resampleHaveNext = true;
+				else { _resampleNext = 0f; _resampleHaveNext = true; }
 			}
 
 			var input = _resampleCur + (_resampleNext - _resampleCur) * (float)_resampleFrac;
 			var consume = VoiceResampler.Advance(ref _resampleFrac, step);
-			for (var stepped = 0; stepped < consume; stepped++)
+			for (var s = 0; s < consume; s++)
 			{
 				_resampleCur = _resampleNext;
 				_resampleHaveCur = true;
 				_resampleHaveNext = false;
-				if (stepped + 1 < consume)
+				if (s + 1 < consume)
 				{
-					if (TryReadRing(out _resampleNext))
-					{
-						_resampleHaveNext = true;
-					}
-					else
-					{
-						_resampleNext = 0f;
-					}
+					_resampleNext = TryReadRing(out var next) ? next : 0f;
+					_resampleHaveNext = true;
 				}
 			}
 
-			_gainCur += (targetGain - _gainCur) * _gainSmooth;
-			_interfCur += (targetInterference - _interfCur) * _paramSmooth;
-			_dreamCur += (targetDream - _dreamCur) * _paramSmooth;
-			_deadCur += (targetDead - _deadCur) * _paramSmooth;
+			// 2. Smooth all target parameters sample-by-sample (click-free transitions).
+			_gainCur += (tGain - _gainCur) * _gainSmooth;
+			_effectCur += (tEff - _effectCur) * _paramSmooth;
+			_helmetCur += (tHelmet - _helmetCur) * _paramSmooth;
+			_interfCur += (tInterf - _interfCur) * _paramSmooth;
+			_dreamCur += (tDream - _dreamCur) * _paramSmooth;
+			_deadCur += (tDead - _deadCur) * _paramSmooth;
+			_creditsCur += (tCredits - _creditsCur) * _paramSmooth;
+			_bhCur += (tBh - _bhCur) * _paramSmooth;
+			_whCur += (tWh - _whCur) * _paramSmooth;
+			_sunCur += (tSun - _sunCur) * _paramSmooth;
+			_gdAtmoCur += (tGdAtmo - _gdAtmoCur) * _paramSmooth;
+			_gdWaterCur += (tGdWater - _gdWaterCur) * _paramSmooth;
+			_gdStormCur += (tGdStorm - _gdStormCur) * _paramSmooth;
+			_brambleCur += (tBramble - _brambleCur) * _paramSmooth;
+			_quantumCur += (tQuantum - _quantumCur) * _paramSmooth;
+			_memRewCur += (tMemRew - _memRewCur) * _paramSmooth;
+			_memProgCur += (tMemProg - _memProgCur) * _paramSmooth;
+			_burstCur += (tBurst - _burstCur) * _paramSmooth;
+			_wakeUpCur += (tWake - _wakeUpCur) * _paramSmooth;
 
-			// DC blocker.
-			var hp = _hpCoef * (_hpPrevOut + input - _hpPrevIn);
-			_hpPrevIn = input;
+			var eff = _effectCur * (1f - _creditsCur);
+			var bh = _bhCur * eff;
+			var wh = _whCur * eff;
+			var sun = _sunCur * eff;
+			var gdAtmo = _gdAtmoCur * eff;
+			var gdWater = _gdWaterCur * eff;
+			var gdStorm = _gdStormCur * eff;
+			var bramble = _brambleCur * eff;
+			var quantum = _quantumCur * eff;
+			var memRew = _memRewCur * eff;
+			var burst = _burstCur * eff;
+			var dead = _deadCur * eff;
+			var dream = _dreamCur * eff;
+			var wake = _wakeUpCur * eff;
+			var interf = _interfCur * eff;
+
+			// 3. Real-time dual-tap granular pitch shifter:
+			//    Black Hole -> gravitational redshift (-4.5 semitones)
+			//    White Hole -> gravitational blueshift (+3.5 semitones)
+			//    ATP Memory Rewind -> gentle accelerating rise (0 .. +1.8 semitones)
+			_pitchBuf[_pitchWrite & _pitchMask] = input;
+			var semitones = -4.5f * bh + 3.5f * wh + 1.8f * memRew * _memProgCur;
+			var sample = input;
+			if (semitones > 0.05f || semitones < -0.05f)
+			{
+				var ratio = (float)Math.Pow(2.0, semitones / 12.0);
+				var deltaPhase = (1f - ratio) / _pitchWindowSamples;
+				_pitchPhase += deltaPhase;
+				if (_pitchPhase >= 1f) _pitchPhase -= 1f;
+				else if (_pitchPhase < 0f) _pitchPhase += 1f;
+
+				var pA = _pitchPhase;
+				var pB = pA + 0.5f;
+				if (pB >= 1f) pB -= 1f;
+
+				var dA = 4f + pA * _pitchWindowSamples;
+				var dB = 4f + pB * _pitchWindowSamples;
+				var tapA = ReadDelayLinear(_pitchBuf, _pitchMask, _pitchWrite, dA);
+				var tapB = ReadDelayLinear(_pitchBuf, _pitchMask, _pitchWrite, dB);
+				// Triangle/Hann crossfade sums identically to 1.0 (zero amplitude ripple).
+				var wA = 1f - Math.Abs(2f * pA - 1f);
+				var wB = 1f - wA;
+				var shifted = tapA * wA + tapB * wB;
+				var pitchMix = Math.Min(1f, Math.Max(Math.Max(bh, wh), memRew) * 1.15f);
+				sample = sample * (1f - pitchMix) + shifted * pitchMix;
+			}
+			_pitchWrite++;
+
+			// 4. Dynamic High-Pass filter (DC block + crisp helmet/ghost/white-hole clarity).
+			var hpCutoff = 75f
+				+ 85f * (_helmetCur * (1f - _creditsCur))
+				+ 165f * dead
+				+ 135f * wh
+				+ 120f * memRew
+				+ 95f * wake;
+			var hpCoef = (float)(1.0 / (1.0 + twoPi * hpCutoff * invRate));
+			var hp = hpCoef * (_hpPrevOut + sample - _hpPrevIn);
+			_hpPrevIn = sample;
 			_hpPrevOut = hp;
+			sample = hp;
 
-			// Radio band low-pass, tightened by interference, dream and dead signal paths.
-			var alphaLp = 0.38f * _rateScale - 0.16f * _interfCur - 0.13f * _dreamCur - 0.16f * _deadCur;
-			if (alphaLp < 0.025f)
+			// 5. Dynamic 2-stage Low-Pass filter (sample-rate exact, zero backwards scaling).
+			var lpCutoff = 7400f - 2100f * (_helmetCur * (1f - _creditsCur));
+			if (gdAtmo > 0.001f) lpCutoff = Math.Min(lpCutoff, 5200f - 2800f * gdAtmo);
+			if (gdWater > 0.001f) lpCutoff = Math.Min(lpCutoff, 4200f - 3250f * gdWater); // ~950 Hz underwater!
+			if (bh > 0.001f) lpCutoff = Math.Min(lpCutoff, 5200f - 3600f * bh);
+			if (sun > 0.001f || burst > 0.001f) lpCutoff = Math.Min(lpCutoff, 4800f - 2500f * Math.Max(sun, burst));
+			if (dead > 0.001f) lpCutoff = Math.Min(lpCutoff, 4400f - 1500f * dead);
+			if (dream > 0.001f) lpCutoff = Math.Min(lpCutoff, 4600f - 1400f * dream);
+			if (wake > 0.001f) lpCutoff = Math.Min(lpCutoff, 4200f - 2100f * wake);
+			if (lpCutoff < 700f) lpCutoff = 700f;
+
+			var lpAlpha = 1f - (float)Math.Exp(-twoPi * lpCutoff * invRate);
+			_lpState1 += lpAlpha * (sample - _lpState1);
+			// Apply 2nd pole progressively for underwater / deep black hole for steeper acoustic roll-off.
+			_lpState2 += lpAlpha * (_lpState1 - _lpState2);
+			var steepMix = Math.Min(1f, gdWater * 0.9f + bh * 0.45f + gdAtmo * 0.35f);
+			sample = _lpState1 * (1f - steepMix) + _lpState2 * steepMix;
+
+			// 6. Modulated delay effects:
+			//    - White Hole: radiant chorus shimmer
+			//    - Giant's Deep Tornado: swirling phaser/flanger
+			//    - Quantum Warp: fast phase lock sweep
+			//    - ATP Memory Rewind: Nomai crystalline comb resonance + accelerating time-ripple
+			_modBuf[_modWrite & _modMask] = sample;
+			var lfoRate = 1.4f + 1.8f * gdStorm + 8.5f * quantum + 0.6f * bh;
+			_lfoPhase += twoPi * lfoRate * invRate;
+			if (_lfoPhase >= twoPi) _lfoPhase -= twoPi;
+			var lfoSin = (float)Math.Sin(_lfoPhase);
+
+			if (wh > 0.01f)
 			{
-				alphaLp = 0.025f;
+				var dMs = 11f + 5f * lfoSin;
+				var shimmer = ReadDelayLinear(_modBuf, _modMask, _modWrite, dMs * 0.001f * rate);
+				sample = sample * (1f - 0.28f * wh) + shimmer * (0.42f * wh);
 			}
-			else if (alphaLp > 0.95f)
+
+			if (gdStorm > 0.01f)
 			{
-				alphaLp = 0.95f;
+				var dMs = 4.2f + 2.8f * lfoSin;
+				var swirl = ReadDelayLinear(_modBuf, _modMask, _modWrite, dMs * 0.001f * rate);
+				sample = sample * (1f - 0.25f * gdStorm) + swirl * (0.35f * gdStorm);
+				// Subtle deep-sea electric barrier 100 Hz hum modulation when underwater near the core.
+				if (gdWater > 0.1f)
+				{
+					_humPhase += twoPi * 100f * invRate;
+					if (_humPhase >= twoPi) _humPhase -= twoPi;
+					var humMod = 1f + 0.14f * gdStorm * gdWater * (float)Math.Sin(_humPhase);
+					sample *= humMod;
+				}
 			}
 
-			_lpState += alphaLp * (hp - _lpState);
-			var sample = _lpState;
-
-			// Interference: soft gain reduction and short, smooth dropouts of the voice itself.
-			_gateTimer -= 1f;
-			if (_gateTimer <= 0f)
+			if (quantum > 0.01f)
 			{
-				_gateTimer = rate * 0.018f;
-				_gateSeed = unchecked(_gateSeed * 1664525u + 1013904223u);
-				var r = ((_gateSeed >> 8) & 0xFFFFu) / 65535f;
-				_gateTarget = _interfCur > 0.02f && r < _interfCur * 0.6f ? 0f : 1f;
+				var dMs = 3.0f + 2.2f * lfoSin;
+				var qTap = ReadDelayLinear(_modBuf, _modMask, _modWrite, dMs * 0.001f * rate);
+				sample = sample * (1f - 0.35f * quantum) + qTap * (0.48f * quantum);
 			}
 
-			_gateCur += (_gateTarget - _gateCur) * _gateSmooth;
-			sample *= _gateCur * (1f - 0.45f * _interfCur);
+			if (memRew > 0.01f)
+			{
+				// Crystalline Nomai comb resonance (~6.8 ms).
+				var crystalTap = ReadDelayLinear(_modBuf, _modMask, _modWrite, 0.0068f * rate);
+				sample = sample * 0.82f + crystalTap * (0.34f * memRew);
+				// Accelerating time-rewind ripple synchronized with Flashback playback (2 Hz -> 14 Hz).
+				var rippleHz = 2.0f + 12.0f * _memProgCur * _memProgCur;
+				_ripplePhase += twoPi * rippleHz * invRate;
+				if (_ripplePhase >= twoPi) _ripplePhase -= twoPi;
+				var ripple = 1f - 0.22f * memRew * (0.5f - 0.5f * (float)Math.Sin(_ripplePhase));
+				sample *= ripple;
+			}
+			_modWrite++;
 
-			// Compressor (roughly 4:1 above 0.12, smooth attack/release).
+			// 7. Sun Corona / Supernova Burst / Smooth RF degradation (warm saturation + plasma crackle, NEVER silent chopping!).
+			var rfDrive = Math.Max(sun, Math.Max(burst, interf * 0.65f));
+			if (rfDrive > 0.01f)
+			{
+				var drive = 1f + 2.4f * rfDrive;
+				sample = (float)Math.Tanh(sample * drive) / (0.85f + 0.15f * drive);
+
+				// Gentle analog signal wave (at most 24% dip, always continuous).
+				var fade = 1f - 0.24f * rfDrive * (0.5f + 0.5f * lfoSin);
+				sample *= fade;
+
+				// Filtered plasma/RF crackle proportional to voice envelope or active burst.
+				_noiseSeed = unchecked(_noiseSeed * 1664525u + 1013904223u);
+				var white = (((_noiseSeed >> 8) & 0xFFFFu) / 32767.5f) - 1f;
+				_rfNoiseLp += 0.28f * (white - _rfNoiseLp);
+				var crackleAmp = (sun * 0.035f + burst * 0.16f + interf * 0.025f) * (burst > 0.05f ? 1f : Math.Min(1f, _compEnv * 8f + 0.15f));
+				sample += (_rfNoiseLp * 0.65f + white * 0.35f) * crackleAmp;
+			}
+
+			// 8. Smooth vocal compressor (4:1 above 0.12).
 			var abs = sample < 0f ? -sample : sample;
 			var envCoef = abs > _compEnv ? _compAttack : _compRelease;
 			_compEnv += (abs - _compEnv) * envCoef;
@@ -677,53 +904,51 @@ public class VoicePlayback : MonoBehaviour
 				sample *= root * (float)Math.Sqrt(root);
 			}
 
-			// Reverb built from delayed copies of the decoded voice, stronger in dream/dead states.
-			var wetTarget = 0.025f + 0.32f * _dreamCur + 0.12f * _deadCur;
+			// 9. Adaptive Schroeder reverb tailored per environment.
+			var wetTarget = 0.015f * _helmetCur * (1f - _creditsCur)
+				+ 0.38f * bh
+				+ 0.32f * wh
+				+ 0.26f * bramble
+				+ 0.16f * gdWater
+				+ 0.34f * dream
+				+ 0.42f * dead
+				+ 0.28f * memRew
+				+ 0.25f * wake;
+			if (wetTarget > 0.55f) wetTarget = 0.55f;
 			_wetCur += (wetTarget - _wetCur) * _paramSmooth;
-			if (_wetCur > 0.001f)
+
+			if (_wetCur > 0.002f)
 			{
-				var feed = sample * 0.6f;
-				var c0 = Comb(feed, _comb0, ref _combIdx0, ref _combDamp0);
-				var c1 = Comb(feed, _comb1, ref _combIdx1, ref _combDamp1);
-				var c2 = Comb(feed, _comb2, ref _combIdx2, ref _combDamp2);
-				var c3 = Comb(feed, _comb3, ref _combIdx3, ref _combDamp3);
+				// Darker damping for underwater & black hole; brighter for white hole & Nomai memory rewind.
+				var brightEnv = Math.Max(wh, memRew);
+				var darkEnv = Math.Max(gdWater, bh);
+				var dampMix = 0.72f + 0.16f * brightEnv - 0.26f * darkEnv;
+				var feedback = 0.72f + 0.14f * Math.Max(dead, Math.Max(bh, dream)) - 0.16f * gdWater;
+				if (feedback > 0.87f) feedback = 0.87f;
+
+				var feed = sample * 0.58f;
+				var c0 = Comb(feed, _comb0, ref _combIdx0, ref _combDamp0, dampMix, feedback);
+				var c1 = Comb(feed, _comb1, ref _combIdx1, ref _combDamp1, dampMix, feedback);
+				var c2 = Comb(feed, _comb2, ref _combIdx2, ref _combDamp2, dampMix, feedback);
+				var c3 = Comb(feed, _comb3, ref _combIdx3, ref _combDamp3, dampMix, feedback);
 				var wet = (c0 + c1 + c2 + c3) * 0.25f;
 				wet = Allpass(wet, _ap0, ref _apIdx0, 0.5f);
 				wet = Allpass(wet, _ap1, ref _apIdx1, 0.5f);
-				sample = sample * (1f - 0.3f * _wetCur) + wet * _wetCur;
+				sample = sample * (1f - 0.26f * _wetCur) + wet * _wetCur;
 			}
 
 			sample *= _gainCur;
 
-			// Peak limiter with smooth release.
+			// 10. Smooth peak limiter + denormal/NaN safety.
+			if (float.IsNaN(sample) || float.IsInfinity(sample)) sample = 0f;
 			var peak = sample < 0f ? -sample : sample;
-			if (peak > _limEnv)
-			{
-				_limEnv = peak;
-			}
-			else
-			{
-				_limEnv *= _limRelease;
-			}
+			_limEnv = peak > _limEnv ? peak : _limEnv * _limRelease;
+			if (_limEnv > 0.85f) sample *= 0.85f / _limEnv;
+			if (sample > 0.95f) sample = 0.95f;
+			else if (sample < -0.95f) sample = -0.95f;
+			if (sample > -1e-20f && sample < 1e-20f) sample = 0f;
 
-			if (_limEnv > 0.85f)
-			{
-				sample *= 0.85f / _limEnv;
-			}
-
-			if (sample > 0.95f)
-			{
-				sample = 0.95f;
-			}
-			else if (sample < -0.95f)
-			{
-				sample = -0.95f;
-			}
-
-			if (sample > -1e-20f && sample < 1e-20f)
-			{
-				sample = 0f;
-			}
+			sumSq += sample * sample;
 
 			var offset = frame * channels;
 			for (var c = 0; c < channels; c++)
@@ -731,19 +956,36 @@ public class VoicePlayback : MonoBehaviour
 				data[offset + c] = sample;
 			}
 		}
+
+		if (frames > 0)
+		{
+			var rms = (float)Math.Sqrt(sumSq / frames);
+			var prev = _outputLevel;
+			_outputLevel = rms > prev ? prev + (rms - prev) * 0.65f : prev * 0.72f;
+			if (_outputLevel < 0.0005f) _outputLevel = 0f;
+		}
+		else
+		{
+			_outputLevel = 0f;
+		}
 	}
 
-	private static float Comb(float input, float[] buffer, ref int index, ref float damp)
+	private static float ReadDelayLinear(float[] buf, int mask, int writePos, float delaySamples)
+	{
+		var idx0 = (int)delaySamples;
+		var frac = delaySamples - idx0;
+		var s0 = buf[(writePos - idx0) & mask];
+		var s1 = buf[(writePos - idx0 - 1) & mask];
+		return s0 + (s1 - s0) * frac;
+	}
+
+	private static float Comb(float input, float[] buffer, ref int index, ref float damp, float dampMix, float feedback)
 	{
 		var delayed = buffer[index];
-		damp = delayed * 0.75f + damp * 0.25f;
-		buffer[index] = input + damp * 0.72f;
+		damp = delayed * dampMix + damp * (1f - dampMix);
+		buffer[index] = input + damp * feedback;
 		index++;
-		if (index >= buffer.Length)
-		{
-			index = 0;
-		}
-
+		if (index >= buffer.Length) index = 0;
 		return delayed;
 	}
 
@@ -753,11 +995,7 @@ public class VoicePlayback : MonoBehaviour
 		var output = -input + delayed;
 		buffer[index] = input + delayed * feedback;
 		index++;
-		if (index >= buffer.Length)
-		{
-			index = 0;
-		}
-
+		if (index >= buffer.Length) index = 0;
 		return output;
 	}
 }

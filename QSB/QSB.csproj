@@ -60,6 +60,13 @@
       <Output TaskParameter="CopiedFiles" ItemName="OverlayFiles" />
     </Copy>
     <ItemGroup>
+      <_NativeOverlayFiles Include="$(TargetDir)Native\*" />
+    </ItemGroup>
+    <Copy SourceFiles="@(_NativeOverlayFiles)"
+          DestinationFolder="$(OverlayStage)/Raicuparta.QuantumSpaceBuddies/Native">
+      <Output TaskParameter="CopiedFiles" ItemName="OverlayFiles" />
+    </Copy>
+    <ItemGroup>
       <UnexpectedFiles Include="$(OverlayStage)/**/*" Exclude="@(OverlayFiles)" />
       <FileWrites Include="@(OverlayFiles);$(OverlayZip)" />
     </ItemGroup>
@@ -109,6 +116,9 @@
     </None>
     <None Remove="AssetBundles\AssetBundles" />
     <None Remove="AssetBundles\*.manifest" />
+    <None Include="Native\*">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </None>
     <None Include="..\Lib\*.dll">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </None>

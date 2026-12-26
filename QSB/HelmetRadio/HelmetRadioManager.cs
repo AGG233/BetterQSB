@@ -30,20 +30,25 @@ internal struct RadioVoiceRelay : NetworkMessage
 }
 
 /// <summary>
-/// Real-time helmet radio: 16 kHz mono capture in 320-sample frames, adaptive VAD with a
-/// 200 ms pre-buffer and 400 ms tail, CapsLock push-to-talk, LeftAlt private channel,
-/// host-side routed relays, and local playback through <see cref="VoicePlayback"/>.
+/// Real-time helmet radio: 48 kHz mono capture with pluggable denoising (Off / Spectral C# /
+/// RNNoise / DeepFilterNet3 / PureVox), HPF + hum suppression + anti-aliasing decimation to
+/// 16 kHz 320-sample frames, neural/SNR VAD with 200 ms pre-buffer and 400 ms tail,
+/// voice-only AGC, soft limiter, local mic loopback monitor, CapsLock push-to-talk,
+/// LeftAlt private channel, host-side routed relays, and local playback through <see cref="VoicePlayback"/>.
 /// </summary>
 public class HelmetRadioManager : MonoBehaviour, IAddComponentOnStart
 {
-	private const int SampleRate = VoicePlayback.SampleRate;
-	private const int FrameSamples = VoicePlayback.FrameSamples;
+	private const int CaptureRate = VoiceInputProcessor.CaptureRate; // 48000 Hz
+	private const int FrameSamples = VoicePlayback.FrameSamples;     // 320 @ 16 kHz (20 ms)
 	private const int PrebufferFrames = 10; // 200 ms at 20 ms per frame
 	private const int TailFrames = 20; // 400 ms
 	private const float AltTapSeconds = 0.25f;
 	private const float RateCapacity = 60f;
 	private const float RatePerSecond = 55f;
 	private const float SpeakingIndicatorSeconds = 0.08f;
+	private const float VoiceNoiseDecaySeconds = 0.42f;
+	private const float MaxTestRecordSeconds = 5f;
+	private const int MaxTestRecordSamples = CaptureRate * 5; // 5 s @ 48 kHz mono (~960 KB)
 
 	private static HelmetRadioManager _instance;
 	private static bool _playerHook;
@@ -61,7 +66,17 @@ public class HelmetRadioManager : MonoBehaviour, IAddComponentOnStart
 	private static readonly Dictionary<uint, SequenceWindow> _clientDedup = new();
 	private static readonly Dictionary<uint, TokenBucket> _clientRates = new();
 
-	// Capture state (main thread only).
+	// Capture & 48 kHz preprocessing state (main thread only).
+	private VoiceInputProcessor _inputProcessor;
+	private VoicePlayback _monitorPlayback;
+	private float[] _testRecordBuffer48k;
+	private int _testRecordCount;
+	private bool _testRecording;
+	private float[] _testPlaybackBuffer16k;
+	private int _testPlaybackCursor;
+	private bool _testPlaying;
+	private bool _testPlayingRaw;
+	private readonly float[] _testPlaybackFrame = new float[FrameSamples];
 	private AudioClip _micClip;
 	private string _activeDevice;
 	private bool _captureActive;
@@ -75,16 +90,15 @@ public class HelmetRadioManager : MonoBehaviour, IAddComponentOnStart
 	private int _readPos;
 	private readonly List<float> _resampleSource = new();
 	private double _resamplePhase;
-	private readonly float[] _frameBuffer = new float[FrameSamples];
-	private int _frameFill;
 	private readonly float[][] _prebuffer = new float[PrebufferFrames][];
 	private int _prebufferHead;
 	private int _prebufferCount;
 	private bool _voiceActive;
 	private int _tailFramesLeft;
-	private float _noiseFloor = 0.003f;
-	private float _currentThreshold = 0.0105f;
 	private float _inputLevel;
+	private float _currentThreshold = 0.009f;
+	private float _voiceNoiseLevel;
+	private float _lastVoiceNoiseAt = -1000f;
 	private ushort _sendSeq;
 	private float _sendBudget = RateCapacity;
 	private float _lastBudgetTime;
@@ -105,18 +119,87 @@ public class HelmetRadioManager : MonoBehaviour, IAddComponentOnStart
 	public static bool Capturing => _instance != null && _instance._captureActive;
 	public static float InputLevel => _instance != null ? _instance._inputLevel : 0f;
 	public static float CurrentThreshold => _instance != null ? _instance._currentThreshold : 0f;
+	public static string ActiveDenoiserName => _instance?._inputProcessor?.ActiveBackendName ?? "Off";
 	public static string[] Devices => _instance != null ? _instance._devices : Array.Empty<string>();
+	public static bool IsRecordingTest => _instance != null && _instance._testRecording;
+	public static float RecordedTestSeconds => _instance != null ? _instance._testRecordCount / (float)CaptureRate : 0f;
+	public static bool HasRecordedTest => _instance != null && _instance._testRecordCount >= CaptureRate / 4;
+	public static bool IsPlayingTest => _instance != null && _instance._testPlaying;
+	public static bool IsPlayingTestRaw => _instance != null && _instance._testPlaying && _instance._testPlayingRaw;
+	public static float TestPlaybackProgress
+	{
+		get
+		{
+			if (_instance == null || !_instance._testPlaying || _instance._testPlaybackBuffer16k == null
+				|| _instance._testPlaybackBuffer16k.Length == 0) return 0f;
+			return Mathf.Clamp01(_instance._testPlaybackCursor / (float)_instance._testPlaybackBuffer16k.Length);
+		}
+	}
 
 	/// <summary>
-	/// Time.unscaledTime of the most recently received public voice packet from this sender,
-	/// or negative infinity if that player has not been heard on the public channel.
+	/// Recent local speaking loudness (decays over ~0.4s after stopping) used by the
+	/// Dark Bramble unsuited Anglerfish acoustic attraction mechanic.
 	/// </summary>
+	public static float LocalVoiceNoiseLevel
+	{
+		get
+		{
+			if (_instance == null || RadioSettings.Muted || !_instance._captureActive) return 0f;
+			var age = Time.unscaledTime - _instance._lastVoiceNoiseAt;
+			if (age < 0f || age >= VoiceNoiseDecaySeconds) return 0f;
+			return _instance._voiceNoiseLevel * (1f - age / VoiceNoiseDecaySeconds);
+		}
+	}
+
 	public static float LastSpoke(uint id)
 	{
 		return id != 0 && _lastSpoke.TryGetValue(id, out var time) ? time : float.NegativeInfinity;
 	}
 
-	/// <summary>Registers Mirror handlers for the radio. Safe to call again for each session.</summary>
+	/// <summary>
+	/// Returns a normalized 0..1 speaking loudness level for the given player (local or remote),
+	/// used by the embedded teammate HUD volume indicator.
+	/// </summary>
+	public static float GetSpeakingLevel(uint playerId)
+	{
+		if (!RadioAvailable || playerId == 0)
+		{
+			return 0f;
+		}
+
+		if (playerId == CompanionSession.LocalId)
+		{
+			if (RadioSettings.Muted || !Transmitting)
+			{
+				return 0f;
+			}
+			return NormalizeVoiceLevel(_instance._inputLevel);
+		}
+
+		if (RadioSettings.IsPlayerMuted(playerId) || RadioEnvironment.IsCutOff(playerId))
+		{
+			return 0f;
+		}
+
+		if (_playbacks.TryGetValue(playerId, out var playback) && playback != null)
+		{
+			return NormalizeVoiceLevel(playback.OutputLevel);
+		}
+
+		return 0f;
+	}
+
+	private static float NormalizeVoiceLevel(float rms)
+	{
+		if (rms < 0.002f)
+		{
+			return 0f;
+		}
+
+		var db = 20f * Mathf.Log10(rms);
+		return Mathf.Clamp01((db + 48f) / 36f);
+	}
+
 	public static void Register()
 	{
 		RadioSettings.EnsureLoaded();
@@ -131,7 +214,6 @@ public class HelmetRadioManager : MonoBehaviour, IAddComponentOnStart
 		}
 	}
 
-	/// <summary>Releases every radio resource: microphone, playback sources, buffers and timers.</summary>
 	public static void ResetSession()
 	{
 		CloseMenuInternal(true, true);
@@ -154,14 +236,16 @@ public class HelmetRadioManager : MonoBehaviour, IAddComponentOnStart
 		if (_instance != null)
 		{
 			_instance.ReleaseCapture();
+			_instance.ReleaseMonitor();
 			_instance._connected = false;
 			_instance._sendSeq = 0;
 			_instance._sendBudget = RateCapacity;
 			_instance._lastBudgetTime = Time.unscaledTime;
 			_instance._lastSentAt = -1000f;
-			_instance._noiseFloor = 0.003f;
-			_instance._currentThreshold = 0.0105f;
 			_instance._inputLevel = 0f;
+			_instance._voiceNoiseLevel = 0f;
+			_instance._lastVoiceNoiseAt = -1000f;
+			_instance._inputProcessor?.ResetNoiseTracking();
 			_instance.ResetChannelState();
 			_instance.ResetCaptureBuffers();
 		}
@@ -169,20 +253,64 @@ public class HelmetRadioManager : MonoBehaviour, IAddComponentOnStart
 		RadioSettings.Save();
 	}
 
+	public static void OpenSettings()
+	{
+		OpenMenu();
+	}
+
 	public static void CloseSettings()
 	{
 		CloseMenuInternal(true, true);
+	}
+
+	public static void ToggleRecordTest()
+	{
+		if (_instance == null || !_menuOpen) return;
+		if (_instance._testRecording)
+		{
+			_instance.FinishRecordTest(autoPlay: true);
+		}
+		else
+		{
+			_instance.StartRecordTest();
+		}
+	}
+
+	public static void PlayRecordedTest(bool raw)
+	{
+		if (_instance == null || !_menuOpen || !HasRecordedTest) return;
+		if (_instance._testRecording) _instance.FinishRecordTest(autoPlay: false);
+
+		if (_instance._testPlaying && _instance._testPlayingRaw == raw)
+		{
+			_instance.StopRecordedPlaybackInternal();
+			return;
+		}
+
+		_instance.StartRecordedPlayback(raw);
+	}
+
+	public static void StopRecordedPlayback()
+	{
+		_instance?.StopRecordedPlaybackInternal();
 	}
 
 	private void Awake()
 	{
 		_instance = this;
 		RadioSettings.EnsureLoaded();
+		_inputProcessor = new VoiceInputProcessor();
+		_inputProcessor.SetMode(RadioSettings.Denoiser);
+		QSBSceneManager.OnPreSceneLoad += OnPreSceneLoad;
 	}
 
 	private void OnDestroy()
 	{
+		QSBSceneManager.OnPreSceneLoad -= OnPreSceneLoad;
 		ReleaseCapture();
+		ReleaseMonitor();
+		_inputProcessor?.Dispose();
+		_inputProcessor = null;
 		CloseMenuInternal(true, true);
 		RadioSettings.DestroyUI();
 		CommsHudHost.Reset();
@@ -196,15 +324,23 @@ public class HelmetRadioManager : MonoBehaviour, IAddComponentOnStart
 		}
 
 		_playbacks.Clear();
-		if (_instance == this)
+		if (_instance == this) _instance = null;
+	}
+
+	private static void OnPreSceneLoad(OWScene originalScene, OWScene loadScene)
+	{
+		if (_menuOpen || _pauseLocked || _hasSavedInput || _hasSavedCursor)
 		{
-			_instance = null;
+			CloseMenuInternal(restoreInput: false, save: true);
 		}
 	}
 
 	private void OnApplicationQuit()
 	{
 		ReleaseCapture();
+		ReleaseMonitor();
+		_inputProcessor?.Dispose();
+		_inputProcessor = null;
 		RadioSettings.Save();
 	}
 
@@ -213,6 +349,7 @@ public class HelmetRadioManager : MonoBehaviour, IAddComponentOnStart
 		if (!focus)
 		{
 			ReleaseCapture();
+			StopMonitor();
 			_altDown = false;
 			_altSuppressed = true;
 			_altDownTime = 0f;
@@ -222,35 +359,63 @@ public class HelmetRadioManager : MonoBehaviour, IAddComponentOnStart
 	private void Update()
 	{
 		RadioSettings.EnsureLoaded();
+		_inputProcessor?.SetMode(RadioSettings.Denoiser);
+
 		var keyboard = Keyboard.current;
 		var now = Time.unscaledTime;
 		var deltaTime = Time.unscaledDeltaTime;
-		var connected = IsConnected() && QSBSceneManager.IsInUniverse;
+		var scene = QSBSceneManager.CurrentScene;
+		var connected = IsConnected() && RadioEnvironment.IsVoiceScene(scene);
 
 		if (connected != _connected)
 		{
 			_connected = connected;
 			if (!connected)
 			{
-				CloseMenuInternal(true, true);
 				RadioSettings.HideHud();
 				ReleaseAllPlaybacks();
 				ResetChannelState();
 				ResetCaptureBuffers();
-				ReleaseCapture();
-				_inputLevel = 0f;
+				if (!_menuOpen)
+				{
+					StopMonitor();
+					ReleaseCapture();
+					_inputLevel = 0f;
+				}
 			}
 		}
 
 		if (!connected)
 		{
 			RadioSettings.HideHud();
-			ReleaseCapture();
-			_inputLevel = Mathf.MoveTowards(_inputLevel, 0f, deltaTime * 2f);
+			if (!_menuOpen)
+			{
+				ReleaseCapture();
+				StopMonitor();
+				_inputLevel = Mathf.MoveTowards(_inputLevel, 0f, deltaTime * 2f);
+				return;
+			}
+
+			// Local-only settings & mic test mode (e.g. Title Screen or Pause Menu -> Mod Options).
+			if (now >= _nextDeviceRefresh) RefreshDevices(now);
+			if (keyboard != null && (keyboard[Key.Escape].wasPressedThisFrame
+				|| keyboard[CompanionKeys.Get(Key.F9)].wasPressedThisFrame))
+			{
+				CloseMenuInternal(true, true);
+				return;
+			}
+
+			UpdateCapture(now, deltaTime, keyboard, controls: false, inCredits: false, inFlashback: false, localTestOnly: true);
+			TickTestPlayback();
+			if (!_testPlaying && RadioSettings.MonitorMode == MicMonitorMode.Off)
+			{
+				StopMonitor();
+			}
+			RadioSettings.TickPanel();
 			return;
 		}
 
-		if (!RadioSettings.Muted && now >= _nextDeviceRefresh)
+		if ((_menuOpen || !RadioSettings.Muted) && now >= _nextDeviceRefresh)
 		{
 			RefreshDevices(now);
 		}
@@ -258,9 +423,9 @@ public class HelmetRadioManager : MonoBehaviour, IAddComponentOnStart
 		var menuClosedThisFrame = false;
 		if (_menuOpen)
 		{
-			var closePressed = CompanionSession.FinaleActive || keyboard != null
+			var closePressed = CompanionSession.FinaleActive || (keyboard != null
 				&& (keyboard[Key.Escape].wasPressedThisFrame
-					|| keyboard[CompanionKeys.Get(Key.F9)].wasPressedThisFrame);
+					|| keyboard[CompanionKeys.Get(Key.F9)].wasPressedThisFrame));
 			if (closePressed)
 			{
 				CloseMenuInternal(true, true);
@@ -268,7 +433,9 @@ public class HelmetRadioManager : MonoBehaviour, IAddComponentOnStart
 			}
 		}
 
-		var controls = !_menuOpen && CanUseShortcuts(keyboard);
+		var inCredits = RadioEnvironment.IsCreditsScene(scene);
+		var inFlashback = RadioEnvironment.LocalInFlashback;
+		var controls = !_menuOpen && CanUseShortcuts(keyboard, inCredits || inFlashback);
 		if (controls && keyboard != null)
 		{
 			if (keyboard[CompanionKeys.Get(Key.F9)].wasPressedThisFrame && !menuClosedThisFrame && !CompanionSession.FinaleActive)
@@ -287,15 +454,25 @@ public class HelmetRadioManager : MonoBehaviour, IAddComponentOnStart
 		{
 			ResetChannelState();
 			OnChannelChanged();
-			// Never fall back to broadcasting a private conversation.
 			if (!RadioSettings.Muted) RadioSettings.ToggleMuted();
 		}
-		UpdateCapture(now, deltaTime, keyboard, controls);
+
+		UpdateCapture(now, deltaTime, keyboard, controls, inCredits, inFlashback, localTestOnly: _menuOpen);
+		TickTestPlayback();
 		UpdatePlaybacks(now);
+
+		if (!_menuOpen || (!_testPlaying && RadioSettings.MonitorMode == MicMonitorMode.Off))
+		{
+			StopMonitor();
+		}
 
 		if (_menuOpen)
 		{
 			RadioSettings.TickPanel();
+		}
+		else if (inCredits)
+		{
+			RadioSettings.HideHud();
 		}
 		else
 		{
@@ -309,7 +486,7 @@ public class HelmetRadioManager : MonoBehaviour, IAddComponentOnStart
 			&& CompanionSession.LocalId != 0;
 	}
 
-	private static bool CanUseShortcuts(Keyboard keyboard)
+	private static bool CanUseShortcuts(Keyboard keyboard, bool relaxedInputMode)
 	{
 		if (keyboard == null || !Application.isFocused || CompanionSession.LocalId == 0)
 		{
@@ -321,24 +498,20 @@ public class HelmetRadioManager : MonoBehaviour, IAddComponentOnStart
 			return false;
 		}
 
+		if (relaxedInputMode)
+		{
+			return !OWInput.IsInputMode(InputMode.KeyboardInput | InputMode.Rebinding);
+		}
+
 		return !OWInput.IsInputMode(InputMode.None | InputMode.Menu | InputMode.Map | InputMode.KeyboardInput
 			| InputMode.Dialogue | InputMode.ShipComputer | InputMode.Rebinding);
-	}
-
-	private static bool Spectating()
-	{
-		var spectate = SpectateManager.Instance;
-		return spectate != null && spectate.IsSpectating;
 	}
 
 	#region Settings menu
 
 	private static void OpenMenu()
 	{
-		if (_menuOpen)
-		{
-			return;
-		}
+		if (_menuOpen) return;
 
 		_menuOpen = true;
 		_savedCursorLock = Cursor.lockState;
@@ -348,7 +521,7 @@ public class HelmetRadioManager : MonoBehaviour, IAddComponentOnStart
 		_hasSavedInput = true;
 		Cursor.lockState = CursorLockMode.None;
 		Cursor.visible = true;
-		if (!_pauseLocked)
+		if (!_pauseLocked && QSBSceneManager.IsInUniverse && !OWTime.IsPaused())
 		{
 			try
 			{
@@ -359,7 +532,7 @@ public class HelmetRadioManager : MonoBehaviour, IAddComponentOnStart
 			{
 			}
 		}
-		if (!OWInput.IsInputMode(InputMode.KeyboardInput))
+		if (QSBSceneManager.IsInUniverse && !OWTime.IsPaused() && !OWInput.IsInputMode(InputMode.KeyboardInput))
 		{
 			OWInput.ChangeInputMode(InputMode.KeyboardInput);
 		}
@@ -377,12 +550,12 @@ public class HelmetRadioManager : MonoBehaviour, IAddComponentOnStart
 			OWUITheme.PlayCloseMenu();
 		}
 
+		RadioSettings.SetMonitorMode(MicMonitorMode.Off);
+		_instance?.ClearTestRecordingAndPlayback();
+		_instance?.StopMonitor();
 		RadioSettings.HidePanel();
 
-		if (save)
-		{
-			RadioSettings.Save();
-		}
+		if (save) RadioSettings.Save();
 
 		if (_pauseLocked)
 		{
@@ -398,21 +571,20 @@ public class HelmetRadioManager : MonoBehaviour, IAddComponentOnStart
 
 		if (_hasSavedInput)
 		{
-			if (restoreInput)
-			{
-				OWInput.ChangeInputMode(_savedInputMode);
-			}
-
+			if (restoreInput) OWInput.ChangeInputMode(_savedInputMode);
 			_hasSavedInput = false;
 		}
 
 		if (_hasSavedCursor)
 		{
-			Cursor.lockState = _savedCursorLock;
-			Cursor.visible = _savedCursorVisible;
+			if (restoreInput)
+			{
+				Cursor.lockState = _savedCursorLock;
+				Cursor.visible = _savedCursorVisible;
+			}
 			_hasSavedCursor = false;
 		}
-		else if (wasOpen)
+		else if (wasOpen && restoreInput)
 		{
 			Cursor.visible = false;
 		}
@@ -429,7 +601,6 @@ public class HelmetRadioManager : MonoBehaviour, IAddComponentOnStart
 		if (!controls)
 		{
 			_altSuppressed = !Application.isFocused || altPhysicallyDown;
-
 			_altDown = false;
 			_altDownTime = 0f;
 		}
@@ -491,24 +662,15 @@ public class HelmetRadioManager : MonoBehaviour, IAddComponentOnStart
 
 	#endregion
 
-	#region Capture, VAD and transmit
+	#region Capture, preprocessing, VAD, monitor and transmit
 
 	private void RefreshDevices(float now)
 	{
 		_nextDeviceRefresh = now + 0.5f;
-		try
-		{
-			_devices = Microphone.devices ?? Array.Empty<string>();
-		}
-		catch (Exception)
-		{
-			_devices = Array.Empty<string>();
-		}
+		try { _devices = Microphone.devices ?? Array.Empty<string>(); }
+		catch (Exception) { _devices = Array.Empty<string>(); }
 
-		if (_devices.Length == 0)
-		{
-			return;
-		}
+		if (_devices.Length == 0) return;
 
 		var configured = RadioSettings.DeviceName;
 		if (!string.IsNullOrEmpty(configured) && Array.IndexOf(_devices, configured) < 0)
@@ -519,29 +681,32 @@ public class HelmetRadioManager : MonoBehaviour, IAddComponentOnStart
 
 	private string ResolveDevice()
 	{
-		if (_devices.Length == 0)
-		{
-			return null;
-		}
-
+		if (_devices.Length == 0) return null;
 		var configured = RadioSettings.DeviceName;
 		if (!string.IsNullOrEmpty(configured) && Array.IndexOf(_devices, configured) >= 0)
 		{
 			return configured;
 		}
-
 		return _devices[0];
 	}
 
-	private void UpdateCapture(float now, float deltaTime, Keyboard keyboard, bool controls)
+	private void UpdateCapture(float now, float deltaTime, Keyboard keyboard, bool controls, bool inCredits, bool inFlashback, bool localTestOnly)
 	{
 		var id = CompanionSession.LocalId;
-		if (!Application.isFocused || RadioSettings.Muted || RadioEnvironment.IsCutOff(id)
-			|| !CompanionSession.CanContact(id, id))
+		if (!Application.isFocused)
 		{
 			if (_captureActive) ReleaseCapture();
 			return;
 		}
+
+		// Allow local capture inside settings panel even when muted or not in multiplayer,
+		// so players can test their microphone and compare noise suppression before unmuting.
+		if (!localTestOnly && (RadioSettings.Muted || !CompanionSession.CanContact(id, id)))
+		{
+			if (_captureActive) ReleaseCapture();
+			return;
+		}
+
 		if (_captureActive)
 		{
 			var desired = ResolveDevice();
@@ -576,19 +741,19 @@ public class HelmetRadioManager : MonoBehaviour, IAddComponentOnStart
 				_nextMicAttempt = now + 1.5f;
 				_inputLevel = Mathf.MoveTowards(_inputLevel, 0f, deltaTime * 2f);
 			}
-
 			return;
 		}
 
-		ReadCapture(now, deltaTime, keyboard, controls);
+		ReadCapture(now, keyboard, controls, inCredits, inFlashback);
 	}
 
 	private bool StartCapture(string device, float now)
 	{
-		AudioClip clip;
+		AudioClip clip = null;
 		try
 		{
-			clip = Microphone.Start(device, true, 1, SampleRate);
+			// Request 48 kHz so native AI denoisers (PureVox / DeepFilterNet3 / RNNoise) run at native rate.
+			clip = Microphone.Start(device, true, 1, CaptureRate);
 		}
 		catch (Exception)
 		{
@@ -602,7 +767,18 @@ public class HelmetRadioManager : MonoBehaviour, IAddComponentOnStart
 				try { Microphone.End(device); } catch (Exception) { }
 				Destroy(clip);
 			}
+			// Fallback to 16 kHz if an exotic driver rejects 48 kHz.
+			try { clip = Microphone.Start(device, true, 1, VoicePlayback.SampleRate); }
+			catch (Exception) { clip = null; }
+		}
 
+		if (clip == null || clip.frequency <= 0 || clip.channels <= 0)
+		{
+			if (clip != null)
+			{
+				try { Microphone.End(device); } catch (Exception) { }
+				Destroy(clip);
+			}
 			return false;
 		}
 
@@ -611,7 +787,6 @@ public class HelmetRadioManager : MonoBehaviour, IAddComponentOnStart
 		_clipChannels = clip.channels;
 		_clipFreq = clip.frequency;
 		_readPos = 0;
-		_frameFill = 0;
 		_resampleSource.Clear();
 		_resamplePhase = 0;
 		_prebufferCount = 0;
@@ -619,6 +794,7 @@ public class HelmetRadioManager : MonoBehaviour, IAddComponentOnStart
 		_voiceActive = false;
 		_tailFramesLeft = 0;
 		_inputLevel = 0f;
+		_inputProcessor?.Reset();
 		_captureActive = true;
 		_captureGraceUntil = now + 0.5f;
 		_nextMicAttempt = 0f;
@@ -630,15 +806,7 @@ public class HelmetRadioManager : MonoBehaviour, IAddComponentOnStart
 		if (_captureActive) VoiceCodec.Reset();
 		if (!string.IsNullOrEmpty(_activeDevice))
 		{
-			try
-			{
-				// IsRecording can still be false during startup on a slow device.
-				Microphone.End(_activeDevice);
-			}
-			catch (Exception)
-			{
-				// Releasing a device that disappeared must never throw into the game loop.
-			}
+			try { Microphone.End(_activeDevice); } catch (Exception) { }
 		}
 
 		_activeDevice = null;
@@ -652,7 +820,6 @@ public class HelmetRadioManager : MonoBehaviour, IAddComponentOnStart
 		_clipChannels = 0;
 		_clipFreq = 0;
 		_readPos = 0;
-		_frameFill = 0;
 		_resampleSource.Clear();
 		_resamplePhase = 0;
 		_prebufferCount = 0;
@@ -660,70 +827,41 @@ public class HelmetRadioManager : MonoBehaviour, IAddComponentOnStart
 		_voiceActive = false;
 		_tailFramesLeft = 0;
 		_inputLevel = 0f;
+		_voiceNoiseLevel = 0f;
+		_inputProcessor?.Reset();
 	}
 
 	private void ResetCaptureBuffers()
 	{
-		_frameFill = 0;
 		_resampleSource.Clear();
 		_resamplePhase = 0;
 		_prebufferCount = 0;
 		_prebufferHead = 0;
 		_voiceActive = false;
 		_tailFramesLeft = 0;
+		_inputProcessor?.Reset();
 	}
 
-	private void ReadCapture(float now, float deltaTime, Keyboard keyboard, bool controls)
+	private void ReadCapture(float now, Keyboard keyboard, bool controls, bool inCredits, bool inFlashback)
 	{
-		if (_micClip == null || !_captureActive)
-		{
-			return;
-		}
+		if (_micClip == null || !_captureActive) return;
 
 		var clipSamples = _micClip.samples;
-		if (clipSamples <= 0)
-		{
-			return;
-		}
+		if (clipSamples <= 0) return;
 
 		int pos;
-		try
-		{
-			pos = Microphone.GetPosition(_activeDevice);
-		}
-		catch (Exception)
-		{
-			return;
-		}
+		try { pos = Microphone.GetPosition(_activeDevice); }
+		catch (Exception) { return; }
 
-		if (pos < 0)
-		{
-			return;
-		}
-
-		if (pos >= clipSamples)
-		{
-			pos %= clipSamples;
-		}
+		if (pos < 0) return;
+		if (pos >= clipSamples) pos %= clipSamples;
 
 		var available = pos - _readPos;
-		if (available < 0)
-		{
-			available += clipSamples;
-		}
+		if (available < 0) available += clipSamples;
+		if (available <= 0) return;
+		if (available >= clipSamples) available = clipSamples - 1;
 
-		if (available <= 0)
-		{
-			return;
-		}
-
-		if (available >= clipSamples)
-		{
-			available = clipSamples - 1;
-		}
-
-		// Bound work per frame and drop stale samples after a hitch instead of sending a burst.
-		var maxRead = Mathf.Max(_clipFreq / 5, FrameSamples);
+		var maxRead = Mathf.Max(_clipFreq / 5, VoiceInputProcessor.Hop48k);
 		if (available > maxRead)
 		{
 			var skip = available - maxRead;
@@ -732,52 +870,34 @@ public class HelmetRadioManager : MonoBehaviour, IAddComponentOnStart
 		}
 
 		var first = Mathf.Min(available, clipSamples - _readPos);
-		ReadClipSegment(_readPos, first, now, deltaTime, keyboard, controls);
+		ReadClipSegment(_readPos, first, now, keyboard, controls, inCredits, inFlashback);
 		var rest = available - first;
 		if (rest > 0)
 		{
-			ReadClipSegment(0, rest, now, deltaTime, keyboard, controls);
+			ReadClipSegment(0, rest, now, keyboard, controls, inCredits, inFlashback);
 		}
 
 		_readPos = (_readPos + available) % clipSamples;
 	}
 
-	private void ReadClipSegment(int offset, int count, float now, float deltaTime, Keyboard keyboard, bool controls)
+	private void ReadClipSegment(int offset, int count, float now, Keyboard keyboard, bool controls, bool inCredits, bool inFlashback)
 	{
-		if (count <= 0)
-		{
-			return;
-		}
-
+		if (count <= 0) return;
 		var channels = _clipChannels;
-		if (channels <= 0)
-		{
-			return;
-		}
+		if (channels <= 0) return;
 
 		var data = new float[count * channels];
 		bool read;
-		try
-		{
-			read = _micClip.GetData(data, offset);
-		}
-		catch (Exception)
-		{
-			read = false;
-		}
+		try { read = _micClip.GetData(data, offset); }
+		catch (Exception) { read = false; }
+		if (!read) return;
 
-		if (!read)
-		{
-			return;
-		}
-
-		if (channels == 1 && _clipFreq == SampleRate)
+		if (channels == 1 && _clipFreq == CaptureRate)
 		{
 			for (var i = 0; i < count; i++)
 			{
-				AddFrameSample(data[i], now, deltaTime, keyboard, controls);
+				PushSample48k(data[i], now, keyboard, controls, inCredits, inFlashback);
 			}
-
 			return;
 		}
 
@@ -792,17 +912,13 @@ public class HelmetRadioManager : MonoBehaviour, IAddComponentOnStart
 			{
 				var sum = 0f;
 				var baseIndex = i * channels;
-				for (var c = 0; c < channels; c++)
-				{
-					sum += data[baseIndex + c];
-				}
-
+				for (var c = 0; c < channels; c++) sum += data[baseIndex + c];
 				mono = sum / channels;
 			}
 
-			if (_clipFreq == SampleRate)
+			if (_clipFreq == CaptureRate)
 			{
-				AddFrameSample(mono, now, deltaTime, keyboard, controls);
+				PushSample48k(mono, now, keyboard, controls, inCredits, inFlashback);
 			}
 			else
 			{
@@ -810,22 +926,22 @@ public class HelmetRadioManager : MonoBehaviour, IAddComponentOnStart
 			}
 		}
 
-		if (_clipFreq != SampleRate)
+		if (_clipFreq != CaptureRate)
 		{
-			DrainResampler(now, deltaTime, keyboard, controls);
+			DrainResamplerTo48k(now, keyboard, controls, inCredits, inFlashback);
 		}
 	}
 
-	private void DrainResampler(float now, float deltaTime, Keyboard keyboard, bool controls)
+	private void DrainResamplerTo48k(float now, Keyboard keyboard, bool controls, bool inCredits, bool inFlashback)
 	{
-		var step = (double)_clipFreq / SampleRate;
+		var step = (double)_clipFreq / CaptureRate;
 		while (_resamplePhase + 1.0 < _resampleSource.Count)
 		{
 			var index = (int)_resamplePhase;
 			var frac = (float)(_resamplePhase - index);
 			var a = _resampleSource[index];
 			var b = _resampleSource[index + 1];
-			AddFrameSample(a + (b - a) * frac, now, deltaTime, keyboard, controls);
+			PushSample48k(a + (b - a) * frac, now, keyboard, controls, inCredits, inFlashback);
 			_resamplePhase += step;
 		}
 
@@ -838,45 +954,82 @@ public class HelmetRadioManager : MonoBehaviour, IAddComponentOnStart
 		}
 	}
 
-	private void AddFrameSample(float sample, float now, float deltaTime, Keyboard keyboard, bool controls)
+	private void PushSample48k(float sample, float now, Keyboard keyboard, bool controls, bool inCredits, bool inFlashback)
 	{
-		_frameBuffer[_frameFill++] = sample;
-		if (_frameFill >= FrameSamples)
+		if (_testRecording && _testRecordBuffer48k != null)
 		{
-			_frameFill = 0;
-			ProcessFrame(_frameBuffer, now, deltaTime, keyboard, controls);
+			if (_testRecordCount < MaxTestRecordSamples)
+			{
+				_testRecordBuffer48k[_testRecordCount++] = sample;
+			}
+			if (_testRecordCount >= MaxTestRecordSamples)
+			{
+				FinishRecordTest(autoPlay: true);
+			}
 		}
+
+		if (_inputProcessor == null) return;
+		_inputProcessor.PushSample48k(
+			sample,
+			RadioSettings.Gain,
+			RadioSettings.Threshold,
+			RadioSettings.AutoGain,
+			(frame16k, speechDetected, postRms) =>
+				OnProcessedFrame16k(frame16k, speechDetected, postRms, now, keyboard, controls, inCredits, inFlashback));
 	}
 
-	private void ProcessFrame(float[] frame, float now, float deltaTime, Keyboard keyboard, bool controls)
+	private void OnProcessedFrame16k(
+		float[] frame,
+		bool speechDetected,
+		float postRms,
+		float now,
+		Keyboard keyboard,
+		bool controls,
+		bool inCredits,
+		bool inFlashback)
 	{
-		var gain = RadioSettings.Gain;
-		var sum = 0f;
-		for (var i = 0; i < FrameSamples; i++)
-		{
-			var value = frame[i] * gain;
-			if (value > 1f)
-			{
-				value = 1f;
-			}
-			else if (value < -1f)
-			{
-				value = -1f;
-			}
-
-			frame[i] = value;
-			sum += value * value;
-		}
-
-		var rms = Mathf.Sqrt(sum / FrameSamples);
-		_inputLevel = Mathf.Lerp(_inputLevel, rms, 0.35f);
-		UpdateThreshold(rms);
+		_inputLevel = _inputProcessor.InputLevel;
+		_currentThreshold = _inputProcessor.CurrentThreshold;
 
 		var muted = RadioSettings.Muted;
+		if (_menuOpen && !_testRecording && !_testPlaying)
+		{
+			var mon = RadioSettings.MonitorMode;
+			if (mon == MicMonitorMode.Denoised)
+			{
+				EnsureMonitorPlayback()?.PushLocalMonitorFrame(frame, RadioSettings.Volume);
+			}
+			else if (mon == MicMonitorMode.Raw && _inputProcessor != null)
+			{
+				EnsureMonitorPlayback()?.PushLocalMonitorFrame(_inputProcessor.LatestRawFrame16k, RadioSettings.Volume);
+			}
+		}
+
+		// Never transmit over the network or alert Anglerfish while testing inside settings or disconnected.
+		if (_menuOpen || !_connected)
+		{
+			ResetVoiceTracking();
+			return;
+		}
+
 		var ptt = controls && keyboard != null && keyboard[CompanionKeys.Get(Key.CapsLock)].isPressed;
+
+		// Record local speech loudness for the Dark Bramble unsuited Anglerfish mechanic
+		// whenever the mic is live and the player speaks (even if nobody is within radio range).
+		if (!muted && (speechDetected || ptt))
+		{
+			_voiceNoiseLevel = Mathf.Max(_voiceNoiseLevel * 0.65f, postRms);
+			_lastVoiceNoiseAt = now;
+		}
+
+		// Allow speaking during Gameplay, Spectating/Dead, Flashback rewind, and End Credits!
+		var relaxed = inCredits || inFlashback;
+		var inputBlocked = relaxed
+			? OWInput.IsInputMode(InputMode.KeyboardInput | InputMode.Rebinding)
+			: OWInput.IsInputMode(InputMode.KeyboardInput | InputMode.Menu);
 		var autoVad = !RadioSettings.PushOnly && !_menuOpen && Application.isFocused
-			&& !OWTime.IsPaused() && (!Spectating() || _privateActive)
-			&& !OWInput.IsInputMode(InputMode.KeyboardInput | InputMode.Menu)
+			&& !OWTime.IsPaused()
+			&& !inputBlocked
 			&& !QSB.TravelJournal.TravelJournalManager.IsOpen;
 
 		if (muted || now < _suppressUntil || (!controls && _altSuppressed))
@@ -898,14 +1051,9 @@ public class HelmetRadioManager : MonoBehaviour, IAddComponentOnStart
 			return;
 		}
 
-		var threshold = _currentThreshold;
-		if (rms >= threshold)
+		if (speechDetected)
 		{
-			if (!_voiceActive)
-			{
-				StartVoice(now);
-			}
-
+			if (!_voiceActive) StartVoice(now);
 			_tailFramesLeft = TailFrames;
 			SendFrame(frame, now);
 			return;
@@ -917,43 +1065,128 @@ public class HelmetRadioManager : MonoBehaviour, IAddComponentOnStart
 			{
 				_tailFramesLeft--;
 				SendFrame(frame, now);
-				if (_tailFramesLeft == 0)
-				{
-					_voiceActive = false;
-				}
+				if (_tailFramesLeft == 0) _voiceActive = false;
 			}
 			else
 			{
 				_voiceActive = false;
 			}
-
 			return;
 		}
 
 		AddPrebufferFrame(frame);
 	}
 
-	private void UpdateThreshold(float rms)
+	private VoicePlayback EnsureMonitorPlayback()
 	{
-		var manual = RadioSettings.Threshold;
-		if (manual > 0f)
+		if (_monitorPlayback != null) return _monitorPlayback;
+		var go = new GameObject("QSB_RadioMicMonitor", typeof(AudioSource));
+		go.transform.SetParent(transform, false);
+		_monitorPlayback = go.AddComponent<VoicePlayback>();
+		_monitorPlayback.Init(0u, false);
+		return _monitorPlayback;
+	}
+
+	private void StopMonitor()
+	{
+		if (_monitorPlayback != null) _monitorPlayback.StopAndClear();
+	}
+
+	private void ReleaseMonitor()
+	{
+		ClearTestRecordingAndPlayback();
+		if (_monitorPlayback != null)
 		{
-			_currentThreshold = manual;
+			_monitorPlayback.ReleaseNow();
+			Destroy(_monitorPlayback.gameObject);
+			_monitorPlayback = null;
+		}
+	}
+
+	private void StartRecordTest()
+	{
+		StopRecordedPlaybackInternal();
+		StopMonitor();
+		_testRecordBuffer48k ??= new float[MaxTestRecordSamples];
+		_testRecordCount = 0;
+		_testRecording = true;
+	}
+
+	private void FinishRecordTest(bool autoPlay)
+	{
+		_testRecording = false;
+		if (autoPlay && _testRecordCount >= CaptureRate / 4)
+		{
+			StartRecordedPlayback(raw: false);
+		}
+	}
+
+	private void StartRecordedPlayback(bool raw)
+	{
+		if (_testRecordBuffer48k == null || _testRecordCount < CaptureRate / 4) return;
+		StopMonitor();
+		_testPlaybackBuffer16k = VoiceInputProcessor.ProcessRecordingOffline(
+			_testRecordBuffer48k,
+			_testRecordCount,
+			RadioSettings.Denoiser,
+			RadioSettings.Gain,
+			RadioSettings.Threshold,
+			RadioSettings.AutoGain,
+			bypassAll: raw);
+		_testPlaybackCursor = 0;
+		_testPlayingRaw = raw;
+		_testPlaying = _testPlaybackBuffer16k != null && _testPlaybackBuffer16k.Length >= FrameSamples;
+	}
+
+	private void TickTestPlayback()
+	{
+		if (!_testPlaying || _testPlaybackBuffer16k == null) return;
+		var pb = EnsureMonitorPlayback();
+		if (pb == null)
+		{
+			StopRecordedPlaybackInternal();
 			return;
 		}
 
-		var autoThreshold = Mathf.Clamp(_noiseFloor * 3f + 0.0015f, 0.0025f, 0.08f);
-		if (rms < autoThreshold)
+		// Keep ~100 ms (5 frames = 1600 samples) buffered smoothly in the monitor ring.
+		while (_testPlaybackCursor < _testPlaybackBuffer16k.Length && pb.MonitorBufferedSamples < 1600)
 		{
-			_noiseFloor = Mathf.Clamp(_noiseFloor * 0.98f + rms * 0.02f, 0.0005f, 0.05f);
-		}
-		else
-		{
-			// Very slow upward drift keeps a changing noise floor from latching the gate open.
-			_noiseFloor = Mathf.Min(0.05f, _noiseFloor + 0.000005f);
+			var remain = _testPlaybackBuffer16k.Length - _testPlaybackCursor;
+			var take = Mathf.Min(FrameSamples, remain);
+			Array.Copy(_testPlaybackBuffer16k, _testPlaybackCursor, _testPlaybackFrame, 0, take);
+			if (take < FrameSamples)
+			{
+				Array.Clear(_testPlaybackFrame, take, FrameSamples - take);
+			}
+			pb.PushLocalMonitorFrame(_testPlaybackFrame, RadioSettings.Volume);
+			_testPlaybackCursor += take;
 		}
 
-		_currentThreshold = Mathf.Clamp(_noiseFloor * 3f + 0.0015f, 0.0025f, 0.08f);
+		if (_testPlaybackCursor >= _testPlaybackBuffer16k.Length && pb.IsMonitorRingEmpty)
+		{
+			StopRecordedPlaybackInternal();
+		}
+	}
+
+	private void StopRecordedPlaybackInternal()
+	{
+		_testPlaying = false;
+		_testPlaybackCursor = 0;
+		_testPlaybackBuffer16k = null;
+		if (RadioSettings.MonitorMode == MicMonitorMode.Off)
+		{
+			StopMonitor();
+		}
+	}
+
+	private void ClearTestRecordingAndPlayback()
+	{
+		_testRecording = false;
+		_testRecordCount = 0;
+		_testRecordBuffer48k = null;
+		_testPlaying = false;
+		_testPlaybackCursor = 0;
+		_testPlaybackBuffer16k = null;
 	}
 
 	private void AddPrebufferFrame(float[] frame)
@@ -967,10 +1200,7 @@ public class HelmetRadioManager : MonoBehaviour, IAddComponentOnStart
 
 		Array.Copy(frame, slot, FrameSamples);
 		_prebufferHead = (_prebufferHead + 1) % PrebufferFrames;
-		if (_prebufferCount < PrebufferFrames)
-		{
-			_prebufferCount++;
-		}
+		if (_prebufferCount < PrebufferFrames) _prebufferCount++;
 	}
 
 	private void StartVoice(float now)
@@ -979,10 +1209,7 @@ public class HelmetRadioManager : MonoBehaviour, IAddComponentOnStart
 		for (var i = 0; i < _prebufferCount; i++)
 		{
 			var slot = _prebuffer[(start + i) % PrebufferFrames];
-			if (slot != null)
-			{
-				SendFrame(slot, now);
-			}
+			if (slot != null) SendFrame(slot, now);
 		}
 
 		_prebufferCount = 0;
@@ -1002,42 +1229,23 @@ public class HelmetRadioManager : MonoBehaviour, IAddComponentOnStart
 	private void RefillSendBudget(float now)
 	{
 		var delta = now - _lastBudgetTime;
-		if (delta < 0f || delta > 0.5f)
-		{
-			delta = 0.02f;
-		}
-
+		if (delta < 0f || delta > 0.5f) delta = 0.02f;
 		_lastBudgetTime = now;
 		_sendBudget = Mathf.Min(RateCapacity, _sendBudget + delta * RatePerSecond);
 	}
 
 	private void SendFrame(float[] frame, float now)
 	{
-		if (!NetworkClient.active || NetworkClient.connection == null)
-		{
-			return;
-		}
+		if (!NetworkClient.active || NetworkClient.connection == null) return;
 
 		RefillSendBudget(now);
-		if (_sendBudget < 1f)
-		{
-			return;
-		}
+		if (_sendBudget < 1f) return;
 
 		byte[] payload;
-		try
-		{
-			payload = VoiceCodec.Encode(frame);
-		}
-		catch (Exception)
-		{
-			return;
-		}
+		try { payload = VoiceCodec.Encode(frame); }
+		catch (Exception) { return; }
 
-		if (payload == null || payload.Length == 0 || payload.Length > VoicePlayback.MaxPayloadBytes)
-		{
-			return;
-		}
+		if (payload == null || payload.Length == 0 || payload.Length > VoicePlayback.MaxPayloadBytes) return;
 
 		_sendBudget -= 1f;
 		var sequence = _sendSeq;
@@ -1055,47 +1263,26 @@ public class HelmetRadioManager : MonoBehaviour, IAddComponentOnStart
 
 	#region Mirror relay and playback
 
-	private static bool ValidPayload(byte[] payload)
-	{
-		return payload != null && payload.Length > 0 && payload.Length <= VoicePlayback.MaxPayloadBytes;
-	}
+	private static bool ValidPayload(byte[] payload) =>
+		payload != null && payload.Length > 0 && payload.Length <= VoicePlayback.MaxPayloadBytes;
 
 	private static void OnServerUpload(NetworkConnectionToClient conn, RadioVoiceUpload message)
 	{
-		if (!NetworkServer.active || conn == null || conn.identity == null)
-		{
-			return;
-		}
+		if (!NetworkServer.active || conn == null || conn.identity == null) return;
 
 		var sender = conn.identity.netId;
-		if (sender == 0 || !ValidPayload(message.Payload))
-		{
-			return;
-		}
-
-		if (!AllowRate(_hostRates, sender) || !AcceptSequence(_hostDedup, sender, message.Sequence))
-		{
-			return;
-		}
+		if (sender == 0 || !ValidPayload(message.Payload)) return;
+		if (!AllowRate(_hostRates, sender) || !AcceptSequence(_hostDedup, sender, message.Sequence)) return;
 
 		foreach (var pair in NetworkServer.connections)
 		{
 			var target = pair.Value;
-			if (target == null || target == conn || target.identity == null)
-			{
-				continue;
-			}
+			if (target == null || target == conn || target.identity == null) continue;
 
 			var listener = target.identity.netId;
-			if (listener == 0 || listener == sender)
-			{
-				continue;
-			}
+			if (listener == 0 || listener == sender) continue;
 
-			if (!RadioEnvironment.Evaluate(sender, listener, message.Private).Allowed)
-			{
-				continue;
-			}
+			if (!RadioEnvironment.Evaluate(sender, listener, message.Private).Allowed) continue;
 
 			target.Send(new RadioVoiceRelay
 			{
@@ -1109,70 +1296,36 @@ public class HelmetRadioManager : MonoBehaviour, IAddComponentOnStart
 
 	private static void OnClientRelay(RadioVoiceRelay message)
 	{
-		if (!NetworkClient.active)
-		{
-			return;
-		}
+		if (!NetworkClient.active) return;
 
 		var localId = CompanionSession.LocalId;
 		var sender = message.Sender;
-		if (localId == 0 || sender == 0 || sender == localId || !ValidPayload(message.Payload))
-		{
-			return;
-		}
-
-		if (!AllowRate(_clientRates, sender) || !AcceptSequence(_clientDedup, sender, message.Sequence))
-		{
-			return;
-		}
-
-		if (!QSBSceneManager.IsInUniverse || message.Private != (_instance != null && _instance._privateActive))
-		{
-			return;
-		}
-
-		if (RadioSettings.IsPlayerMuted(sender))
-		{
-			return;
-		}
-
-		if (!RadioEnvironment.Evaluate(sender, localId, message.Private).Allowed)
-		{
-			return;
-		}
+		if (localId == 0 || sender == 0 || sender == localId || !ValidPayload(message.Payload)) return;
+		if (!AllowRate(_clientRates, sender) || !AcceptSequence(_clientDedup, sender, message.Sequence)) return;
+		if (!RadioEnvironment.IsVoiceScene(QSBSceneManager.CurrentScene)
+			|| message.Private != (_instance != null && _instance._privateActive)) return;
+		if (RadioSettings.IsPlayerMuted(sender)) return;
+		if (!RadioEnvironment.Evaluate(sender, localId, message.Private).Allowed) return;
 
 		var playback = GetOrCreatePlayback(sender, message.Private);
-		if (playback == null)
-		{
-			return;
-		}
+		if (playback == null) return;
 
 		var now = Time.unscaledTime;
 		playback.Enqueue(message.Sequence, message.Payload, now);
-		if (!message.Private)
-		{
-			_lastSpoke[sender] = now;
-		}
+		if (!message.Private) _lastSpoke[sender] = now;
 	}
 
 	private static VoicePlayback GetOrCreatePlayback(uint sender, bool privateChannel)
 	{
 		if (_playbacks.TryGetValue(sender, out var existing) && existing != null)
 		{
-			if (existing.PrivateChannel == privateChannel)
-			{
-				return existing;
-			}
-
+			if (existing.PrivateChannel == privateChannel) return existing;
 			existing.ReleaseNow();
 			Destroy(existing.gameObject);
 			_playbacks.Remove(sender);
 		}
 
-		if (_instance == null)
-		{
-			return null;
-		}
+		if (_instance == null) return null;
 
 		var go = new GameObject("QSB_RadioVoice", typeof(AudioSource));
 		go.transform.SetParent(_instance.transform, false);
@@ -1184,18 +1337,13 @@ public class HelmetRadioManager : MonoBehaviour, IAddComponentOnStart
 
 	private void UpdatePlaybacks(float now)
 	{
-		if (_playbacks.Count == 0)
-		{
-			return;
-		}
+		if (_playbacks.Count == 0) return;
 
 		var localId = CompanionSession.LocalId;
-		if (localId == 0)
-		{
-			return;
-		}
+		if (localId == 0) return;
 
 		var masterVolume = RadioSettings.Volume;
+		var effectStrength = RadioSettings.EffectStrength;
 		List<uint> remove = null;
 		foreach (var pair in _playbacks)
 		{
@@ -1223,43 +1371,23 @@ public class HelmetRadioManager : MonoBehaviour, IAddComponentOnStart
 				continue;
 			}
 
-			playback.SetPath(true, path.Spatial, path.Gain * masterVolume, path.Interference, path.Dream, path.Dead,
-				GetPlayerPosition(sender));
+			playback.SetPath(path, masterVolume, effectStrength, GetPlayerPosition(sender));
 			playback.Tick(now);
 		}
 
 		if (remove != null)
 		{
-			foreach (var id in remove)
-			{
-				_playbacks.Remove(id);
-			}
+			foreach (var id in remove) _playbacks.Remove(id);
 		}
 	}
 
 	private static Vector3 GetPlayerPosition(uint playerId)
 	{
-		if (!QSBPlayerManager.PlayerExists(playerId))
-		{
-			return Vector3.zero;
-		}
-
+		if (!QSBPlayerManager.PlayerExists(playerId)) return Vector3.zero;
 		var player = QSBPlayerManager.GetPlayer(playerId);
-		if (player == null)
-		{
-			return Vector3.zero;
-		}
-
-		if (player.Camera != null)
-		{
-			return player.Camera.transform.position;
-		}
-
-		if (player.Body != null)
-		{
-			return player.Body.transform.position;
-		}
-
+		if (player == null) return Vector3.zero;
+		if (player.Camera != null) return player.Camera.transform.position;
+		if (player.Body != null) return player.Body.transform.position;
 		return player.TransformSync != null ? player.TransformSync.transform.position : Vector3.zero;
 	}
 
@@ -1273,17 +1401,12 @@ public class HelmetRadioManager : MonoBehaviour, IAddComponentOnStart
 				Destroy(playback.gameObject);
 			}
 		}
-
 		_playbacks.Clear();
 	}
 
 	private static void OnRemovePlayer(PlayerInfo player)
 	{
-		if (player == null)
-		{
-			return;
-		}
-
+		if (player == null) return;
 		var id = player.PlayerId;
 		_lastSpoke.Remove(id);
 		_hostDedup.Remove(id);
@@ -1297,7 +1420,6 @@ public class HelmetRadioManager : MonoBehaviour, IAddComponentOnStart
 				playback.ReleaseNow();
 				Destroy(playback.gameObject);
 			}
-
 			_playbacks.Remove(id);
 		}
 	}
@@ -1314,11 +1436,7 @@ public class HelmetRadioManager : MonoBehaviour, IAddComponentOnStart
 		var delta = Mathf.Clamp(now - bucket.LastTime, 0f, 0.25f);
 		bucket.LastTime = now;
 		bucket.Tokens = Mathf.Min(RateCapacity, bucket.Tokens + delta * RatePerSecond);
-		if (bucket.Tokens < 1f)
-		{
-			return false;
-		}
-
+		if (bucket.Tokens < 1f) return false;
 		bucket.Tokens -= 1f;
 		return true;
 	}
@@ -1330,7 +1448,6 @@ public class HelmetRadioManager : MonoBehaviour, IAddComponentOnStart
 			window = new SequenceWindow();
 			windows[id] = window;
 		}
-
 		return window.Accept(sequence);
 	}
 
@@ -1340,7 +1457,6 @@ public class HelmetRadioManager : MonoBehaviour, IAddComponentOnStart
 		public float LastTime;
 	}
 
-	/// <summary>Sliding 64-packet duplicate filter that also tolerates packet reordering and ushort wrap.</summary>
 	private sealed class SequenceWindow
 	{
 		private bool _initialized;
@@ -1366,17 +1482,9 @@ public class HelmetRadioManager : MonoBehaviour, IAddComponentOnStart
 			}
 
 			var back = -diff;
-			if (back >= 64)
-			{
-				return false;
-			}
-
+			if (back >= 64) return false;
 			var bit = 1UL << back;
-			if ((_seen & bit) != 0UL)
-			{
-				return false;
-			}
-
+			if ((_seen & bit) != 0UL) return false;
 			_seen |= bit;
 			return true;
 		}

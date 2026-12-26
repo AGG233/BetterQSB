@@ -8,7 +8,8 @@ using UnityEngine;
 namespace QSB.HelmetRadio;
 
 /// <summary>
-/// Events whose radio effects get less startling as the local player experiences them.
+/// Events whose radio effects adapt as the local player experiences them across loops.
+/// Existing indices (0..7) are preserved for save-file compatibility.
 /// </summary>
 public enum RadioEvent
 {
@@ -19,7 +20,10 @@ public enum RadioEvent
 	QuantumWarp = 4,
 	Dream = 5,
 	Supernova = 6,
-	GiantsDeep = 7
+	GiantsDeep = 7,
+	WhiteHole = 8,
+	Sun = 9,
+	TimeLoopRewind = 10
 }
 
 /// <summary>
@@ -28,7 +32,7 @@ public enum RadioEvent
 /// </summary>
 public class RadioHabituation : MonoBehaviour, IAddComponentOnStart
 {
-	public const int EventCount = 8;
+	public const int EventCount = 11;
 
 	private const string SaveFileName = "RadioHabituation.json";
 	private const string BackupFileName = "RadioHabituation.backup.json";
@@ -39,17 +43,37 @@ public class RadioHabituation : MonoBehaviour, IAddComponentOnStart
 	private static readonly int[] CountsAt = { 1, 3, 5, 10, 20, 30 };
 	private static readonly float[] StrengthAt = { 1f, 0.80f, 0.65f, 0.45f, 0.30f, 0.20f };
 
-	// Lower limits for the effect strength, indexed by RadioEvent.
+	// Lower limits for transient shock/burst effects, indexed by RadioEvent.
 	private static readonly float[] Floors =
 	{
-		0.15f, // BlackHole (black hole travel / impact deaths)
-		0.15f, // Impact
-		0.20f, // NormalDeath
-		0.25f, // Bramble
-		0.25f, // QuantumWarp
+		0.55f, // BlackHole (keep gravitational effect clearly noticeable)
+		0.20f, // Impact
+		0.25f, // NormalDeath
+		0.45f, // Bramble
+		0.35f, // QuantumWarp
 		0.35f, // Dream
 		0.40f, // Supernova
-		0.20f  // GiantsDeep (no explicit floor in the design, treated as an ordinary scare)
+		0.50f, // GiantsDeep
+		0.55f, // WhiteHole
+		0.55f, // Sun
+		0.60f  // TimeLoopRewind
+	};
+
+	// Higher floors for persistent physical/spatial proximity acoustics so veteran
+	// players still clearly perceive celestial body environments.
+	private static readonly float[] ProximityFloors =
+	{
+		0.72f, // BlackHole
+		0.30f, // Impact
+		0.35f, // NormalDeath
+		0.65f, // Bramble
+		0.50f, // QuantumWarp
+		0.65f, // Dream
+		0.55f, // Supernova
+		0.68f, // GiantsDeep
+		0.72f, // WhiteHole
+		0.70f, // Sun
+		0.75f  // TimeLoopRewind
 	};
 
 	public static RadioHabituation Instance { get; private set; }
@@ -132,6 +156,35 @@ public class RadioHabituation : MonoBehaviour, IAddComponentOnStart
 	}
 
 	/// <summary>
+	/// Spatial/physical proximity effect strength with a higher floor so planets,
+	/// black holes, white holes, and the sun remain unmistakable on later loops.
+	/// </summary>
+	public static float ProximityStrength(RadioEvent radioEvent)
+	{
+		var strength = Attenuation(radioEvent);
+		var index = (int)radioEvent;
+		var floor = index >= 0 && index < ProximityFloors.Length ? ProximityFloors[index] : 0.65f;
+		return Mathf.Clamp(Mathf.Max(strength, floor), 0f, 1f);
+	}
+
+	/// <summary>
+	/// Supernova afterlife voice volume factor: very quiet/distant on the first few
+	/// loops (simulating stunned dreamlike awakening), smoothly approaching normal
+	/// loudness as the player habituates to the supernova across loops.
+	/// </summary>
+	public static float SupernovaGhostVolume()
+	{
+		var shock = Attenuation(RadioEvent.Supernova); // 1.0 (first) -> 0.20 (30+)
+		return SupernovaGhostVolumeForShock(shock);
+	}
+
+	public static float SupernovaGhostVolumeForShock(float shock)
+	{
+		var t = Mathf.Clamp((shock - 0.20f) / 0.80f, 0f, 1f);
+		return Mathf.Lerp(0.95f, 0.22f, t);
+	}
+
+	/// <summary>
 	/// The raw smooth decay curve without the per-event lower limit.
 	/// </summary>
 	public static float Attenuation(RadioEvent radioEvent)
@@ -170,7 +223,7 @@ public class RadioHabituation : MonoBehaviour, IAddComponentOnStart
 	public static float Floor(RadioEvent radioEvent)
 	{
 		var index = (int)radioEvent;
-		return index >= 0 && index < Floors.Length ? Floors[index] : 0.20f;
+		return index >= 0 && index < Floors.Length ? Floors[index] : 0.25f;
 	}
 
 	public static int CountOf(RadioEvent radioEvent)
@@ -270,8 +323,6 @@ public class RadioHabituation : MonoBehaviour, IAddComponentOnStart
 		_journeys = TryLoad(BackupFileName);
 		if (_journeys != null)
 		{
-			// The primary file was truncated or corrupt. Restore it from the
-			// last good copy instead of silently replacing it with empty data.
 			Save();
 			return;
 		}
@@ -287,7 +338,6 @@ public class RadioHabituation : MonoBehaviour, IAddComponentOnStart
 		}
 		catch (Exception ex)
 		{
-			// A missing or old file must not stop the radio from working.
 			DebugLog.ToConsole($"Warning - Could not load radio habituation {fileName}: {ex.Message}", MessageType.Warning);
 			return null;
 		}
@@ -297,8 +347,6 @@ public class RadioHabituation : MonoBehaviour, IAddComponentOnStart
 	{
 		try
 		{
-			// Write the backup first: an interrupted primary write can then be
-			// recovered, while an interrupted backup write leaves the primary good.
 			QSBCore.Helper?.Storage?.Save(_journeys, BackupFileName);
 		}
 		catch (Exception ex)
