@@ -51,7 +51,7 @@ If you die in companion mode, the respawn map opens as usual. Press `B` to watch
 
 The microphone starts muted. Press `F8` to enable or mute it and `F9` for radio settings. Your choice is saved locally. Voice data passes through the host. Play with people you trust.
 
-After the travelers finish playing, you can keep talking to them. Approach the sphere and press the interact button to confirm. Everyone who has reached this stage must confirm before the three-second countdown finishes. After three minutes the host can press `F5` to resync without overriding anyone's choice. Player instruments and their dialogue are currently disabled.
+If the ending gets stuck while waiting to proceed, the host can press `F5` to resync the players who have already confirmed.
 
 </details>
 
@@ -110,7 +110,7 @@ BetterQSB 是《星际拓荒》（Outer Wilds）多人联机模组 **Quantum Spa
 - 常用快捷键：`V` 隐身、`B` 观战、`H` 切换按住/开关模式、方向键切换目标、`T` 切换镜头。
 - 该模式下死亡后仍会打开重生地图：按 `B` 观战存活队友，再按一次（按住模式下为松开）返回地图；被救援时自动恢复自身视角。
 - 麦克风默认静音：`F8` 开启/静音、`F9` 打开无线电设置（设置保存在本地）。语音数据经由主机转发，请仅与信任的玩家联机。
-- 终局演奏结束后可继续与旅人对话；靠近圆球并按交互键确认。所有已到达该阶段的成员都确认后，3 秒倒计时结束推进。若等待超过 3 分钟，房主可按 `F5` 重新同步（不会强制跳过任何未准备的成员）。玩家乐器演奏与相关对话当前已禁用。
+- 如果进入结局时卡住，房主可以按 `F5` 重新同步已确认的玩家，继续推进流程。
 
 </details>
 
