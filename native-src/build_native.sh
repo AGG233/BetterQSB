@@ -15,6 +15,9 @@ while [[ $# -gt 0 ]]; do
 done
 
 mkdir -p "$OUT_DIR" "$WORK_DIR"
+# GTCRN links from inside its source tree. Resolve CLI paths before changing directories.
+OUT_DIR="$(cd "$OUT_DIR" && pwd)"
+WORK_DIR="$(cd "$WORK_DIR" && pwd)"
 
 require_cmd() {
   if ! command -v "$1" >/dev/null 2>&1; then
@@ -26,6 +29,7 @@ require_cmd() {
 require_cmd git
 require_cmd python3
 require_cmd cmake
+require_cmd protoc
 require_cmd curl
 require_cmd cargo
 require_cmd rustup
@@ -60,16 +64,16 @@ clone_pinned() {
 
   if [[ -d "$dest/.git" ]] && [[ "$(git -C "$dest" rev-parse HEAD 2>/dev/null || true)" == "$commit" ]]; then
     echo "using cached $key @ ${commit:0:12}"
-    return
+  else
+    rm -rf "$dest"
+    mkdir -p "$dest"
+    git -C "$dest" init -q
+    git -C "$dest" remote add origin "$url"
+    git -C "$dest" fetch --depth 1 origin "$commit"
+    git -C "$dest" checkout -q FETCH_HEAD
   fi
 
-  rm -rf "$dest"
-  mkdir -p "$dest"
-  git -C "$dest" init -q
-  git -C "$dest" remote add origin "$url"
-  git -C "$dest" fetch --depth 1 origin "$commit"
-  git -C "$dest" checkout -q FETCH_HEAD
-
+  # A cached checkout may have been interrupted before initializing submodules.
   if [[ "$recurse" == "true" ]]; then
     git -C "$dest" submodule update --init --recursive --depth 1
   else
@@ -77,7 +81,12 @@ clone_pinned() {
     subs="$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1]))["upstreams"][sys.argv[2]]; print("\n".join(d.get("submodules", [])))' "$MANIFEST" "$key")"
     if [[ -n "$subs" ]]; then
       while IFS= read -r sub; do
-        [[ -n "$sub" ]] && git -C "$dest" submodule update --init --depth 1 "$sub"
+        if [[ -z "$sub" ]]; then continue; fi
+        git -C "$dest" submodule update --init --depth 1 "$sub"
+        if [[ "$sub" == "build/onnx2c" ]]; then
+          # onnx2c needs its own submodules, but only the .proto file from ONNX.
+          git -C "$dest/$sub" submodule update --init --depth 1
+        fi
       done <<< "$subs"
     fi
   fi

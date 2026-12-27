@@ -51,7 +51,8 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            mingw-w64 cmake ninja-build curl git python3 pkg-config build-essential
+            mingw-w64 cmake ninja-build curl git python3 pkg-config build-essential \
+            protobuf-compiler libprotobuf-dev
 
       - name: Setup uv
         uses: astral-sh/setup-uv@v5

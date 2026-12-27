@@ -17,7 +17,8 @@ This directory holds the minimal C/Rust shim sources, patches, and pinned upstre
 bash native-src/build_native.sh --out dist-native
 ```
 
-Required tools: `git`, `python3`, `cmake`, `curl`, `cargo`, `rustup` (with `x86_64-pc-windows-gnu` target), `uv`, `mingw-w64` (`x86_64-w64-mingw32-gcc`/`g++`/`objdump`).
+The build requires `git`, `python3`, `cmake`, `curl`, `cargo`, `rustup` (with the `x86_64-pc-windows-gnu` target), `uv` and `mingw-w64` (`x86_64-w64-mingw32-gcc`/`g++`/`objdump`).
+GTCRN also builds `onnx2c` on the Linux host. On Ubuntu, install `build-essential protobuf-compiler libprotobuf-dev` for the host compiler, `protoc` and the Protobuf C++ library.
 
 ## GitHub Actions Two-Stage Flow
 
