@@ -29,6 +29,8 @@ public class ArtifactGroup
 
 		// the container sits where the source is, so a copy at local zero overlaps the original exactly
 		var container = new GameObject($"QSBArtifactCopies_{source.name}");
+		// Delay Awake until each controller can sample the unanimated pose.
+		container.SetActive(false);
 		container.transform.SetParent(parent, false);
 		container.transform.localPosition = source.transform.localPosition;
 		container.transform.localRotation = source.transform.localRotation;
@@ -36,20 +38,30 @@ public class ArtifactGroup
 
 		var members = new DreamLanternItem[copies + 1];
 		members[0] = source;
+		var sourceController = source.GetLanternController();
 
 		for (var i = 0; i < copies; i++)
 		{
-				var copy = Object.Instantiate(source.gameObject, container.transform);
-				copy.name = $"QSBArtifactCopy_{i}";
-				copy.AddComponent<QSBArtifactPoolCopy>();
-				copy.transform.localPosition = Vector3.zero;
-				copy.transform.localRotation = Quaternion.identity;
-				copy.transform.localScale = source.transform.localScale;
+			var copy = Object.Instantiate(source.gameObject, container.transform);
+			copy.name = $"QSBArtifactCopy_{i}";
+			copy.AddComponent<QSBArtifactPoolCopy>();
+			copy.transform.localPosition = Vector3.zero;
+			copy.transform.localRotation = Quaternion.identity;
+			copy.transform.localScale = source.transform.localScale;
 
-			var copyItem = copy.GetComponent<DreamLanternItem>();
-			members[i + 1] = copyItem;
+			// An inactive source that hasn't run Awake yet already has its original pose.
+			if (sourceController != null && sourceController._focuserPetalsBaseEulerAngles != null)
+			{
+				RestorePose(sourceController, copy.GetComponent<DreamLanternController>());
+			}
 
-			// hide right away so they never flash on screen for a frame
+			members[i + 1] = copy.GetComponent<DreamLanternItem>();
+		}
+
+		container.SetActive(true);
+		for (var i = 1; i < members.Length; i++)
+		{
+			var copyItem = members[i];
 			copyItem.SetVisible(false);
 			copyItem.SetColliderActivation(false);
 			copyItem.EnableInteraction(false);
@@ -70,6 +82,26 @@ public class ArtifactGroup
 		group._shown[0] = true;
 
 		return group;
+	}
+
+	// Instantiate copies the current transforms. Awake would otherwise apply the
+	// unfocused petal rotation and open hood scale a second time.
+	private static void RestorePose(DreamLanternController source, DreamLanternController copy)
+	{
+		for (var i = 0; i < copy._focuserPetals.Length; i++)
+		{
+			copy._focuserPetals[i].localEulerAngles = source._focuserPetalsBaseEulerAngles[i];
+		}
+
+		for (var i = 0; i < copy._concealerRoots.Length; i++)
+		{
+			copy._concealerRoots[i].localScale = source._concealerRootsBaseScale[i];
+		}
+
+		for (var i = 0; i < copy._concealerCovers.Length; i++)
+		{
+			copy._concealerCovers[i].localPosition = source._concealerCoversStartPos[i];
+		}
 	}
 
 	/// <summary>

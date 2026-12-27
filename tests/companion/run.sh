@@ -19,6 +19,7 @@ compile_case packets /r:MirrorWeaver/bin/Release/Assembly-CSharp.dll /r:/usr/lib
 python3 "$src/state/check.py" "$out"
 compile_case state "$out/check.cs" QSB/Player/PlayerInfoParts/DreamWorld.cs QSB/EchoesOfTheEye/Ghosts/{GhostPlayer,QSBGhostSensorData}.cs
 compile_case camera "$src"/camera/*.cs QSB/Spectate/{SpectateManager,SpectateDreamSunOverridePatch}.cs
+compile_case artifacts QSB/EchoesOfTheEye/DreamLantern/ArtifactPool/ArtifactGroup.cs "$src/ArtifactGroupTest.cs"
 compile_case recital QSB/EyeOfTheUniverse/MultiplayerFinale/Recital.cs "$src/RecitalTest.cs"
 compile_case radio QSB/HelmetRadio/RadioRoute.cs "$src/RadioTest.cs"
 compile_case storage /r:/usr/lib/mono/4.5/System.Web.Extensions.dll QSB/HelmetRadio/RadioHabituation.cs QSB/TravelJournal/{TravelJournalStore,TravelJournalData,JournalPublication}.cs "$src/StorageTest.cs"

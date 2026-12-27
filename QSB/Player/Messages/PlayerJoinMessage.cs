@@ -15,7 +15,7 @@ public class PlayerJoinMessage : QSBMessage
 	// Keep the original join packet layout so both old and new hosts can reject
 	// incompatible peers through the regular version mismatch path.
 	// The release workflow reads this same suffix when checking and creating tags.
-	private const string PatchVersion = "companion.7";
+	private const string PatchVersion = "companion.8";
 	private static string NetworkVersion => $"{QSBCore.QSBVersion}-{PatchVersion}";
 
 	private string PlayerName;

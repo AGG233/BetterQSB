@@ -2,7 +2,7 @@
 
 # BetterQSB
 
-**Unofficial Fork of Quantum Space Buddies (`1.5.1-companion.7`)｜非官方 Quantum Space Buddies 分支（`1.5.1-companion.7`）**
+**Unofficial Fork of Quantum Space Buddies (`1.5.1-companion.8`)｜非官方 Quantum Space Buddies 分支（`1.5.1-companion.8`）**
 
 [English](#english) · [中文说明](#中文说明) · [Releases / 下载](https://github.com/AGG233/BetterQSB/releases) · [Upstream / 上游仓库](https://github.com/qsb-dev/quantum-space-buddies)
 
@@ -31,7 +31,7 @@ Download the package from [Releases](https://github.com/AGG233/BetterQSB/release
 
 #### Option 1: Full Package (Recommended)
 1. Install OWML and its dependencies using the [Outer Wilds Mod Manager](https://outerwildsmods.com/mod-manager/).
-2. Close the game and extract `Raicuparta.QuantumSpaceBuddies-1.5.1-companion.7.zip` into `OWML/Mods/`.
+2. Close the game and extract `Raicuparta.QuantumSpaceBuddies-1.5.1-companion.8.zip` into `OWML/Mods/`.
 
 #### Option 2: Overlay Package (Over Official QSB 1.5.1)
 1. Install **Quantum Space Buddies 1.5.1** and its dependencies with the Outer Wilds Mod Manager.
@@ -92,7 +92,7 @@ BetterQSB 是《星际拓荒》（Outer Wilds）多人联机模组 **Quantum Spa
 
 #### 方式一：完整安装包（推荐）
 1. 先通过 [Outer Wilds Mod Manager](https://outerwildsmods.com/mod-manager/) 安装 OWML 及基础依赖。
-2. 关闭游戏，将 `Raicuparta.QuantumSpaceBuddies-1.5.1-companion.7.zip` 解压到 `OWML/Mods/` 即可。
+2. 关闭游戏，将 `Raicuparta.QuantumSpaceBuddies-1.5.1-companion.8.zip` 解压到 `OWML/Mods/` 即可。
 
 #### 方式二：覆盖包（基于官方 QSB 1.5.1）
 1. 先通过 Outer Wilds Mod Manager 安装官方 **Quantum Space Buddies 1.5.1** 及其依赖。
