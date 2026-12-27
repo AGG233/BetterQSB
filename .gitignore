@@ -421,6 +421,8 @@ offline-bundle/
 /*.zip
 COMPARISON-MinRi2-fork.md
 PERFORMANCE-INVESTIGATION.md
+BUILDING-LINUX.md
+SHRINE-DEATH-INVESTIGATION.md
 .native-build-work/
 dist-native/
 
