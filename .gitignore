@@ -421,3 +421,10 @@ offline-bundle/
 /*.zip
 COMPARISON-MinRi2-fork.md
 PERFORMANCE-INVESTIGATION.md
+.native-build-work/
+dist-native/
+
+# Uncomment after publishing native-v1 via .github/workflows/build-native.yml
+# and removing tracked binaries from git:
+# QSB/Native/*.dll
+# QSB/Native/*.gguf

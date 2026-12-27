@@ -36,6 +36,10 @@ jobs:
           path: ~/.nuget/packages
           key: ${{ runner.os }}-nuget-${{ hashFiles('**/*.csproj', 'Directory.Build.props', 'QSB.sln') }}
           restore-keys: ${{ runner.os }}-nuget-
+      - name: Prepare native binaries
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python native-src/fetch_native.py
       - name: Build
         run: dotnet build QSB.sln -c Release
       - name: Build full install package
@@ -76,6 +80,10 @@ jobs:
           path: ~/.nuget/packages
           key: ${{ runner.os }}-nuget-${{ hashFiles('**/*.csproj', 'Directory.Build.props', 'QSB.sln') }}
           restore-keys: ${{ runner.os }}-nuget-
+      - name: Prepare native binaries
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 native-src/fetch_native.py
       - name: Install Mono
         run: |
           sudo apt-get update

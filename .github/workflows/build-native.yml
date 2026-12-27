@@ -1,0 +1,94 @@
+name: Build Native Voice Libraries
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Release tag to publish native assets to (empty = manifest release_tag)"
+        required: false
+        type: string
+      publish_release:
+        description: "Publish outputs to GitHub Release"
+        required: false
+        default: true
+        type: boolean
+  push:
+    branches:
+      - master
+    paths:
+      - "native-src/**"
+      - ".github/workflows/build-native.yml"
+
+permissions:
+  contents: write
+  id-token: write
+  attestations: write
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build-native:
+    name: Cross-compile Windows x64 DLLs
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Resolve release tag
+        id: meta
+        run: |
+          if [[ -n "${{ inputs.release_tag }}" ]]; then
+            tag="${{ inputs.release_tag }}"
+          else
+            tag="$(jq -er '.release_tag' native-src/manifest.json)"
+          fi
+          echo "release_tag=$tag" >> "$GITHUB_OUTPUT"
+
+      - name: Install MinGW-w64 and build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            mingw-w64 cmake ninja-build curl git python3 pkg-config build-essential
+
+      - name: Setup uv
+        uses: astral-sh/setup-uv@v5
+
+      - name: Setup Rust (Windows GNU target)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-gnu
+
+      - name: Build native DLLs and verify exports
+        run: bash native-src/build_native.sh --out dist-native --work .native-build-work
+
+      - name: Generate build provenance attestation
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: |
+            dist-native/*.dll
+            dist-native/*.gguf
+            dist-native/SHA256SUMS.txt
+
+      - name: Upload native artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: native-win-x64-${{ steps.meta.outputs.release_tag }}
+          path: dist-native/*
+          if-no-files-found: error
+
+      - name: Publish native Release
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.publish_release }}
+        uses: ncipollo/release-action@v1
+        with:
+          tag: ${{ steps.meta.outputs.release_tag }}
+          name: Native Voice Libraries (${{ steps.meta.outputs.release_tag }})
+          commit: ${{ github.sha }}
+          allowUpdates: true
+          makeLatest: "false"
+          artifacts: "dist-native/*"
+          body: |
+            Automated MinGW-w64 cross-compiled Windows x64 voice DSP binaries built from `native-src/` using pinned upstream commits in `native-src/manifest.json`.
+            Verify provenance with `gh attestation verify <file> --repo ${{ github.repository }}`.

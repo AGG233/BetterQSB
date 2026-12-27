@@ -60,6 +60,11 @@ jobs:
         with:
           dotnet-version: "10.0.x"
 
+      - name: Prepare native binaries
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python native-src/fetch_native.py
+
       - name: Build Mod
         run: dotnet build -c Release
 

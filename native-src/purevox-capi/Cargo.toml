@@ -1,0 +1,20 @@
+[package]
+name = "purevox_capi"
+version = "0.1.0"
+edition = "2024"
+
+[lib]
+name = "purevox"
+crate-type = ["cdylib"]
+
+[dependencies]
+purevox_denoise_rust = { path = "../purevox_denoise_rust" }
+realfft = "3"
+rustfft = "6"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = true
+panic = "abort"

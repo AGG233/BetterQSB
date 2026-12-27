@@ -1,0 +1,84 @@
+{
+  "release_tag": "native-v1",
+  "upstreams": {
+    "purevox_denoise_rust": {
+      "url": "https://github.com/a2heng/purevox_denoise_rust.git",
+      "commit": "87438efa0ba646c4c88e96351a776a61c9743644",
+      "license_src": "LICENSE",
+      "license_dst": "PureVox-LICENSE.txt"
+    },
+    "speexdsp": {
+      "url": "https://github.com/xiph/speexdsp.git",
+      "commit": "47354aa4ad3d67602f04d2e5d41d0b789dd49a97",
+      "license_src": "COPYING",
+      "license_dst": "SpeexDSP-LICENSE.txt"
+    },
+    "sonora": {
+      "url": "https://github.com/dignifiedquire/sonora.git",
+      "commit": "6f6aaa807d4f35a68ccee6e646254d2b85c11698",
+      "license_src": "LICENSE",
+      "license_dst": "Sonora-LICENSE.txt"
+    },
+    "gtcrn_wasm": {
+      "url": "https://github.com/sapphi-red/gtcrn-wasm.git",
+      "commit": "24662ff13f184b96edf91f1568e186341a8ac988",
+      "submodules": [
+        "build/gtcrn",
+        "build/onnx2c",
+        "build/pffft"
+      ],
+      "license_src": "LICENSE",
+      "license_dst": "GTCRN-LICENSE.txt"
+    },
+    "localvqe": {
+      "url": "https://github.com/localai-org/LocalVQE.git",
+      "commit": "cf5bac96b3b1b49d6b0ca2ca2d75534785fc038c",
+      "recurse_submodules": true,
+      "license_src": "LICENSE",
+      "license_dst": "LocalVQE-LICENSE.txt"
+    }
+  },
+  "models": {
+    "localvqe-v1.2-1.3M-f32.gguf": {
+      "url": "https://huggingface.co/LocalAI-io/LocalVQE/resolve/main/localvqe-v1.2-1.3M-f32.gguf",
+      "sha256": "4856ecf5f522b23fb2bc5caeac81f323c0ef1c4c156a9c7d40a6adbe092ba9ce"
+    }
+  },
+  "exports": {
+    "purevox.dll": [
+      "purevox_get_frame_size",
+      "purevox_create",
+      "purevox_reset",
+      "purevox_process_frame",
+      "purevox_destroy"
+    ],
+    "speexaec.dll": [
+      "speexaec_create",
+      "speexaec_destroy",
+      "speexaec_reset",
+      "speexaec_process"
+    ],
+    "aec3.dll": [
+      "aec3_create",
+      "aec3_destroy",
+      "aec3_reset",
+      "aec3_process_16k"
+    ],
+    "gtcrn.dll": [
+      "gtcrn_create",
+      "gtcrn_destroy",
+      "gtcrn_reset",
+      "gtcrn_process"
+    ],
+    "localvqe.dll": [
+      "localvqe_options_new",
+      "localvqe_options_free",
+      "localvqe_options_set_model_path",
+      "localvqe_options_set_threads",
+      "localvqe_new_with_options",
+      "localvqe_free",
+      "localvqe_reset",
+      "localvqe_process_frame_f32"
+    ]
+  }
+}

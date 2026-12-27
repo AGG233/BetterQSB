@@ -44,6 +44,8 @@ The `Native/` folder bundles Windows x64 libraries (~12 MB total) for helmet rad
 - `purevox.dll` (PureVox denoiser, BSD-3-Clause — `PureVox-LICENSE.txt`)
 - Optional `deepfilter.dll` (DeepFilterNet3, MIT — `DeepFilterNet-LICENSE.txt`) is **not** bundled to keep repository and package sizes small; if absent, the mod gracefully reports it as missing and falls back cleanly.
 
+Shim sources, upstream commit pins, and reproducible MinGW-w64 cross-compile scripts live in `native-src/` (see `native-src/README.md`). `.github/workflows/build-native.yml` builds and attests these DLLs (SLSA provenance via `actions/attest-build-provenance`), and CI/release workflows verify them against `native-src/SHA256SUMS.txt` via `native-src/fetch_native.py`.
+
 <details>
 <summary>Companion controls and ending changes (spoilers)</summary>
 
