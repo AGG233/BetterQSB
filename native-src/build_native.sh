@@ -144,6 +144,9 @@ cp -r "$SCRIPT_DIR/aec3-ffi" "$WORK_DIR/aec3-ffi"
 cp "$WORK_DIR/aec3-ffi/target/x86_64-pc-windows-gnu/release/aec3.dll" "$OUT_DIR/aec3.dll"
 
 echo "==> Building purevox.dll"
+if ! git -C "$WORK_DIR/purevox_denoise_rust" apply --reverse --check "$SCRIPT_DIR/purevox-capi/from_bytes.patch" >/dev/null 2>&1; then
+  git -C "$WORK_DIR/purevox_denoise_rust" apply "$SCRIPT_DIR/purevox-capi/from_bytes.patch"
+fi
 rm -rf "$WORK_DIR/purevox-capi"
 cp -r "$SCRIPT_DIR/purevox-capi" "$WORK_DIR/purevox-capi"
 (

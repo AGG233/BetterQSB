@@ -1,0 +1,39 @@
+diff --git a/src/model.rs b/src/model.rs
+index b97f57f..179c09f 100644
+--- a/src/model.rs
++++ b/src/model.rs
+@@ -23,9 +23,15 @@ pub struct Denoiser {
+ impl Denoiser {
+     pub fn load(dir: impl AsRef<Path>) -> Result<Self, WeightError> {
+         let dir = dir.as_ref();
+-        let meta: Meta = serde_json::from_str(&fs::read_to_string(dir.join("meta.json"))?)
++        let meta_str = fs::read_to_string(dir.join("meta.json"))?;
++        let weights_bytes = fs::read(dir.join("weights.safetensors"))?;
++        Self::from_bytes(&meta_str, &weights_bytes)
++    }
++
++    pub fn from_bytes(meta_json: &str, weights_bytes: &[u8]) -> Result<Self, WeightError> {
++        let meta: Meta = serde_json::from_str(meta_json)
+             .expect("meta.json 解析失败");
+-        let w = Weights::load(dir.join("weights.safetensors"))?;
++        let w = Weights::from_bytes(weights_bytes)?;
+         let erb = Erb::from_weights(&w, meta.erb.low, meta.erb.high, meta.erb.n_freq)?;
+         let encoder = Encoder::from_weights(&w, &meta)?;
+         let c = meta.arch.enc_ch[meta.arch.enc_ch.len() - 1];
+diff --git a/src/weights.rs b/src/weights.rs
+index eb8d37e..1812456 100644
+--- a/src/weights.rs
++++ b/src/weights.rs
+@@ -30,7 +30,11 @@ pub struct Weights {
+ impl Weights {
+     pub fn load(path: impl AsRef<Path>) -> Result<Self, WeightError> {
+         let bytes = fs::read(path)?;
+-        let st = safetensors::SafeTensors::deserialize(&bytes)?;
++        Self::from_bytes(&bytes)
++    }
++
++    pub fn from_bytes(bytes: &[u8]) -> Result<Self, WeightError> {
++        let st = safetensors::SafeTensors::deserialize(bytes)?;
+         let mut map = HashMap::new();
+         for name in st.names() {
+             let t = st.tensor(name)?;
