@@ -8,5 +8,6 @@ namespace QSB.TimeSync.Messages;
 public class SetSecondsRemainingMessage : QSBMessage<float>
 {
 	public SetSecondsRemainingMessage(float secondsRemaining) : base(secondsRemaining) => To = 0;
+	public override bool AllowRelay(bool fromHost) => !fromHost && To == 0;
 	public override void OnReceiveRemote() => TimeLoop.SetSecondsRemaining(Data);
 }

@@ -17,39 +17,144 @@ public static class KnowledgeProgressPolicy
 	internal static bool SuppressLocal => MirroringCompanionConversation ||
 		(!Patches.QSBPatch.Remote && CompanionSession.Enabled && QSBSceneManager.IsInUniverse);
 
-	internal static bool SuppressCondition(string name) => SuppressLocal && IsKnowledgeCondition(name);
+	internal static bool SuppressCondition(string name) => SuppressCondition(name, persistent: false);
 
-	private static readonly HashSet<string> KnowledgeConditions = new(StringComparer.Ordinal)
+	internal static bool SuppressCondition(string name, bool persistent) =>
+		SuppressLocal && IsKnowledgeCondition(name, inEye: QSBSceneManager.CurrentScene == OWScene.EyeOfTheUniverse, persistent: persistent);
+
+	private static int _companionConversationDepth;
+	private static readonly Dictionary<string, (bool Exists, bool State)> _conversationSnapshot = new(StringComparer.Ordinal);
+	private static readonly Dictionary<string, bool> _remoteDuringConversation = new(StringComparer.Ordinal);
+
+	internal static bool InCompanionConversation => _companionConversationDepth > 0;
+
+	internal static void BeginCompanionConversation()
+	{
+		_companionConversationDepth++;
+	}
+
+	internal static void TrackCompanionDialogueCondition(string name)
+	{
+		if (_companionConversationDepth <= 0 || string.IsNullOrEmpty(name) || _conversationSnapshot.ContainsKey(name))
+		{
+			return;
+		}
+
+		var manager = DialogueConditionManager.SharedInstance;
+		if (manager == null)
+		{
+			return;
+		}
+
+		var exists = manager.ConditionExists(name);
+		var state = exists && manager.GetConditionState(name);
+		_conversationSnapshot[name] = (exists, state);
+	}
+
+	internal static void RecordRemoteDialogueCondition(string name, bool state)
+	{
+		if (_companionConversationDepth <= 0 || string.IsNullOrEmpty(name))
+		{
+			return;
+		}
+
+		_remoteDuringConversation[name] = state;
+	}
+
+	internal static void EndCompanionConversation()
+	{
+		if (_companionConversationDepth <= 0)
+		{
+			return;
+		}
+
+		_companionConversationDepth--;
+		if (_companionConversationDepth > 0)
+		{
+			return;
+		}
+
+		var manager = DialogueConditionManager.SharedInstance;
+		if (manager != null && manager._dictConditions != null)
+		{
+			foreach (var pair in _conversationSnapshot)
+			{
+				if (_remoteDuringConversation.TryGetValue(pair.Key, out var remoteState))
+				{
+					manager._dictConditions[pair.Key] = remoteState;
+				}
+				else if (pair.Value.Exists)
+				{
+					manager._dictConditions[pair.Key] = pair.Value.State;
+				}
+				else
+				{
+					manager._dictConditions.Remove(pair.Key);
+				}
+			}
+		}
+
+		_conversationSnapshot.Clear();
+		_remoteDuringConversation.Clear();
+	}
+
+	internal static void ResetConversationSandbox()
+	{
+		_companionConversationDepth = 0;
+		_conversationSnapshot.Clear();
+		_remoteDuringConversation.Clear();
+	}
+
+	private static readonly HashSet<string> SharedWorldConditions = new(StringComparer.Ordinal)
+	{
+		// Eye finale
+		"JamSessionIsOver",
+		"AllTravelersGathered",
+		"AnyTravelersGathered",
+		"PROBE_ENTERED_EYE",
+		"PRISONER_JOIN",
+		"PRISONER_LEAVE",
+		// Physical world & save-mechanics
+		"BrokeMapSatellite",
+		"CrashedModelRocket",
+		"LandedModelRocket",
+		"HIDE_TEMPLE_BASEMENT_ENTRIES",
+		"PLAYER_ENTERED_TIMELOOPCORE",
+		"PROBE_ENTERED_TIMELOOPCORE",
+		"PLAYER_ENTERED_TIMELOOPCORE_MULTIPLE",
+		"THERE_IS_BUT_VOID",
+		"DESTROYED_TIMELINE_LAST_SAVE",
+		"GAME_OVER_LAST_SAVE",
+		"DENWA_RENJI(KARI)_ACTIVATED" // EggScroll.EggScrollConditionName (literal avoids triggering EggScroll..cctor outside Unity)
+	};
+
+	private static readonly HashSet<string> SideEffectConditions = new(StringComparer.Ordinal)
 	{
 		"LAUNCH_CODES_GIVEN",
 		"SCIENTIST_3",
-		"SLATE_SHIPLOG_TUTORIAL_PREREQ",
-		"COMPLETED_SHIPLOG_TUTORIAL",
-		"MARK_ON_HUD_TUTORIAL_COMPLETE",
-		"PREFLIGHT_CHECKLIST_UNLOCKED",
-		"SUIT_BOOSTER_FIRED",
-		"HAS_DOZED_INTO_DREAM_WORLD",
-		"HAS_COMPLETED_DREAM_ZONE_2",
-		"TALKED_TO_GABBRO",
-		"GABBRO_MERGE_TRIGGERED",
-		"MET_SOLANUM",
 		"BeginMeditation",
-		"KNOWS_MEDITATION",
-		"HAS_SEEN_SUN_EXPLODE",
-		"KILLED_BY_SUPERNOVA_AND_KNOWS_IT"
+		"KNOWS_MEDITATION"
 	};
 
-	private static readonly string[] KnowledgeConditionPrefixes =
+	private static readonly HashSet<string> BlockedEyeConditions = new(StringComparer.Ordinal)
 	{
-		"HAS_USED_",
-		"HAS_AIMED_",
-		"HAS_TAKEN_",
-		"HAS_ROTATED_",
-		"HAS_RETRIEVED_",
-		"HAS_PLAYER_LOCKED_ON",
-		"HAS_CONCEALED_",
-		"HAS_FOCUSED_"
+		"MET_SOLANUM",
+		"MET_PRISONER"
 	};
+
+	internal static bool IsSharedWorldCondition(string condition)
+	{
+		if (string.IsNullOrEmpty(condition))
+		{
+			return false;
+		}
+
+		return SharedWorldConditions.Contains(condition)
+			|| condition.StartsWith("LOOP_COUNT_", StringComparison.Ordinal);
+	}
+
+	internal static bool IsSideEffectCondition(string condition) =>
+		!string.IsNullOrEmpty(condition) && SideEffectConditions.Contains(condition);
 
 	/// <summary>
 	/// Called by the host before routing a QSB message. Companion knowledge stays local;
@@ -62,10 +167,13 @@ public static class KnowledgeProgressPolicy
 			return true;
 		}
 
-		return AllowForCompanion(msg, sender == CompanionSession.LocalId);
+		return AllowForCompanion(msg, sender == CompanionSession.LocalId, QSBSceneManager.CurrentScene == OWScene.EyeOfTheUniverse);
 	}
 
-	internal static bool AllowForCompanion(QSBMessage msg, bool fromHost)
+	internal static bool AllowForCompanion(QSBMessage msg, bool fromHost) =>
+		AllowForCompanion(msg, fromHost, inEye: false);
+
+	private static bool AllowForCompanion(QSBMessage msg, bool fromHost, bool inEye)
 	{
 		// Directed snapshots replay shared progress previously earned by the party.
 		// Only the server's own connection may use this exemption.
@@ -84,35 +192,34 @@ public static class KnowledgeProgressPolicy
 			TranslatorScrollMessage => false,
 			ShipLogFactSaveMessage => false,
 			LaunchCodesMessage => false,
+			EnterRemoteDialogueMessage => false,
 			PersistentConditionMessage persistent =>
-				!IsKnowledgeCondition(persistent.Data.Condition),
+				IsSharedWorldCondition(persistent.Data.Condition),
 			DialogueConditionMessage dialogue =>
-				!IsKnowledgeCondition(dialogue.Data.Name),
+				!IsKnowledgeCondition(dialogue.Data.Name, inEye: inEye, persistent: false),
 			_ => true
 		};
 	}
 
-	private static bool IsKnowledgeCondition(string condition)
+	private static bool IsKnowledgeCondition(string condition, bool inEye = false, bool persistent = false)
 	{
 		if (string.IsNullOrEmpty(condition))
 		{
 			return false;
 		}
 
-		if (KnowledgeConditions.Contains(condition))
+		if (IsSharedWorldCondition(condition))
 		{
-			return true;
+			return false;
 		}
 
-		foreach (var prefix in KnowledgeConditionPrefixes)
+		if (!persistent && inEye && !SideEffectConditions.Contains(condition)
+			&& !BlockedEyeConditions.Contains(condition) && !LooksLikeFactId(condition))
 		{
-			if (condition.StartsWith(prefix, StringComparison.Ordinal))
-			{
-				return true;
-			}
+			return false;
 		}
 
-		return LooksLikeFactId(condition);
+		return true;
 	}
 
 	private static bool LooksLikeFactId(string condition)

@@ -14,6 +14,8 @@ public class TriggerInitialStateMessage : QSBWorldObjectMessage<IQSBTrigger, uin
 	public TriggerInitialStateMessage(IEnumerable<PlayerInfo> occupants) :
 		base(occupants.Select(x => x.PlayerId).ToArray()) { }
 
+	public override bool AllowRelay(bool fromHost) => fromHost;
+
 	public override void OnReceiveRemote()
 	{
 		var serverOccupants = Data.Select(QSBPlayerManager.GetPlayer).ToList();

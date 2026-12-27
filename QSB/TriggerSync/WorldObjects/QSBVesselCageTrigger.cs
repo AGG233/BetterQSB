@@ -15,7 +15,7 @@ public class QSBVesselCageTrigger : QSBTrigger<VesselWarpController>
 
 	protected override void OnExit(PlayerInfo player)
 	{
-		if (Occupants.Count == 0 && TriggerOwner._hasPower)
+		if (Occupants.Count == 0 && TriggerOwner._hasPower && !TriggerOwner._cageClosed)
 		{
 			TriggerOwner._cageClosed = true;
 			TriggerOwner._cageAnimator.TranslateToLocalPosition(new Vector3(0f, -8.1f, 0f), 5f);

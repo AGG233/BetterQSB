@@ -26,6 +26,19 @@
           Condition="$([MSBuild]::IsOSPlatform('Windows'))" />
   </Target>
 
+  <!-- QSB is built first. Refresh the staged extension after its own weave,
+       including on clean CI builds where no previous QSB-NH binary exists. -->
+  <Target Name="CompleteOverlay" AfterTargets="Build" Condition="'$(Configuration)' == 'Release'">
+    <PropertyGroup>
+      <OverlayStage>$(MSBuildThisFileDirectory)../QSB/obj/$(Configuration)/overlay</OverlayStage>
+      <OverlayZip>$(MSBuildThisFileDirectory)../QSB/bin/Raicuparta.QuantumSpaceBuddies-overlay.zip</OverlayZip>
+    </PropertyGroup>
+    <Copy SourceFiles="$(TargetPath)" DestinationFolder="$(OverlayStage)/Raicuparta.QuantumSpaceBuddies"
+          Condition="Exists('$(OverlayStage)/Raicuparta.QuantumSpaceBuddies/QSB.dll')" />
+    <ZipDirectory SourceDirectory="$(OverlayStage)" DestinationFile="$(OverlayZip)" Overwrite="true"
+                  Condition="Exists('$(OverlayStage)/Raicuparta.QuantumSpaceBuddies/QSB.dll')" />
+  </Target>
+
   <PropertyGroup>
     <UnityDllsDir Condition="Exists('$(UnityAssetsDir)')">$(UnityAssetsDir)\Dlls</UnityDllsDir>
   </PropertyGroup>

@@ -18,8 +18,8 @@ public class QSBQuantumMoon : QSBQuantumObject<QuantumMoon>
 			var moon = AttachedObject;
 			var moonBody = moon._moonBody;
 			var stateIndex = moon.GetStateIndex();
-			var orbit = moon._orbits.First(y => y.GetStateIndex() == stateIndex);
-			var orbitBody = orbit.GetAttachedOWRigidbody();
+			var orbit = moon._orbits.FirstOrDefault(y => y != null && y.GetStateIndex() == stateIndex);
+			var orbitBody = orbit != null ? orbit.GetAttachedOWRigidbody() : Locator.GetAstroObject(AstroObject.Name.Sun).GetOWRigidbody();
 			var relPos = moonBody.GetWorldCenterOfMass() - orbitBody.GetWorldCenterOfMass();
 			var relVel = moonBody.GetVelocity() - orbitBody.GetVelocity();
 			var onUnitSphere = relPos.normalized;

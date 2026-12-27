@@ -1,4 +1,4 @@
-name: Build
+name: CI
 
 on:
   workflow_dispatch:
@@ -7,18 +7,80 @@ on:
       - "*.md"
       - "LICENSE"
       - ".gitignore"
+  pull_request:
+    paths-ignore:
+      - "*.md"
+      - "LICENSE"
+      - ".gitignore"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   build:
+    name: Build
     runs-on: windows-latest
+    timeout-minutes: 30
 
     steps:
-    - uses: actions/checkout@v4
-    - uses: actions/setup-dotnet@v4
-    - run: dotnet build -c Release
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "10.0.x"
+      - uses: actions/cache@v4
+        with:
+          path: ~/.nuget/packages
+          key: ${{ runner.os }}-nuget-${{ hashFiles('**/*.csproj', 'Directory.Build.props', 'QSB.sln') }}
+          restore-keys: ${{ runner.os }}-nuget-
+      - name: Build
+        run: dotnet build QSB.sln -c Release
+      - name: Build full install package
+        run: python .github/scripts/package_full.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Raicuparta.QuantumSpaceBuddies-overlay
+          path: QSB/obj/Release/overlay
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Raicuparta.QuantumSpaceBuddies-overlay-zip
+          path: QSB/bin/Raicuparta.QuantumSpaceBuddies-overlay.zip
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Raicuparta.QuantumSpaceBuddies-full
+          path: dist/*.zip
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SHA256SUMS
+          path: dist/SHA256SUMS.txt
+          if-no-files-found: error
 
-    - uses: actions/upload-artifact@v4
-      with:
-        name: Raicuparta.QuantumSpaceBuddies-overlay
-        path: QSB/obj/Release/overlay
-        if-no-files-found: error
+  test:
+    name: Test
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "10.0.x"
+      - uses: actions/cache@v4
+        with:
+          path: ~/.nuget/packages
+          key: ${{ runner.os }}-nuget-${{ hashFiles('**/*.csproj', 'Directory.Build.props', 'QSB.sln') }}
+          restore-keys: ${{ runner.os }}-nuget-
+      - name: Install Mono
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y mono-complete
+      - name: Build
+        run: dotnet build QSB.sln -c Release
+      - name: Run tests
+        run: bash tests/companion/run.sh

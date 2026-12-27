@@ -1,6 +1,7 @@
 using System.Collections.Generic;
 using System.Linq;
 using QSB.Companion;
+using QSB.Patches;
 using QSB.Player;
 using QSB.Player.TransformSync;
 using QSB.Utility;
@@ -38,6 +39,8 @@ public class SpectateManager : MonoBehaviour, IAddComponentOnStart, SunLightCont
 
 	private OWCamera _spectateCamera;
 	private OWCamera _localCamera;
+	private MapController _respawnMap;
+	internal bool IsRespawnSpectating => IsSpectating && _respawnMap != null;
 	private static OWCamera _switchingTo;
 	private PostProcessingProfile _spectateBaseProfile;
 	private Transform _followTarget;
@@ -60,19 +63,27 @@ public class SpectateManager : MonoBehaviour, IAddComponentOnStart, SunLightCont
 		Instance = this;
 		HoldToSpectate = PlayerPrefs.GetInt(HoldModePrefKey, 0) == 1;
 		QSBSceneManager.OnPreSceneLoad += OnPreSceneLoad;
+		QSBPatchManager.OnUnpatchType += OnUnpatch;
 	}
 
 	private void OnDestroy()
 	{
 		QSBSceneManager.OnPreSceneLoad -= OnPreSceneLoad;
-		StopSpectating();
+		QSBPatchManager.OnUnpatchType -= OnUnpatch;
+		StopSpectating(false);
 		if (Instance == this)
 		{
 			Instance = null;
 		}
 	}
 
-	private void OnPreSceneLoad(OWScene scene, OWScene loadScene) => StopSpectating();
+	private void OnPreSceneLoad(OWScene scene, OWScene loadScene) => StopSpectating(false);
+
+	private void OnUnpatch(QSBPatchTypes type)
+	{
+		// Both a rescue and an accepted end-of-loop unpatch RespawnTime.
+		if (type == QSBPatchTypes.RespawnTime && IsRespawnSpectating) StopSpectating(false);
+	}
 
 	public static void ResetSession()
 	{
@@ -81,7 +92,7 @@ public class SpectateManager : MonoBehaviour, IAddComponentOnStart, SunLightCont
 			return;
 		}
 
-		Instance.StopSpectating();
+		Instance.StopSpectating(false);
 		Instance._lastValidTargetId = 0;
 	}
 
@@ -96,12 +107,37 @@ public class SpectateManager : MonoBehaviour, IAddComponentOnStart, SunLightCont
 	private static PlayerInfo[] GetSpectatablePlayers() =>
 		QSBPlayerManager.PlayerList.Where(CanSpectate).ToArray();
 
+	internal static bool HasTarget => QSBPlayerManager.PlayerList.Any(CanSpectate);
+
 	private static string Localize(string english, string chinese) =>
 		CompanionSession.Chinese ? chinese : english;
 
-	private static bool CanUseSpectateShortcuts() =>
-		CompanionSession.Enabled && CompanionSession.CanType && !CompanionSession.BlockShortcuts
-		&& OWInput.GetInputMode() == InputMode.Character && !OWTime.IsPaused();
+	private static bool WaitingForRespawn => QSBCore.IsInMultiplayer
+		&& QSBSceneManager.CurrentScene == OWScene.SolarSystem
+		&& PlayerTransformSync.LocalInstance?.Player?.IsDead == true && !PlayerState.IsDead()
+		&& QSBPatchManager.IsActive(QSBPatchTypes.RespawnTime);
+
+	internal static bool OnRespawnMap
+	{
+		get
+		{
+			if (!WaitingForRespawn || OWInput.GetInputMode() != InputMode.Map) return false;
+			var map = Locator.GetMapController();
+			return map != null && map._isMapMode && map._isObservatoryMap && map._mapCamera != null
+				&& Locator.GetActiveCamera() == map._mapCamera && map._activeCam == Locator.GetPlayerCamera();
+		}
+	}
+
+	private bool CanUseSpectateShortcuts()
+	{
+		if (!CompanionSession.Enabled || CompanionSession.BlockShortcuts || !Application.isFocused
+			|| OWTime.IsPaused() || OWInput.IsChangePending()) return false;
+		// Exiting the death map pops the input stack back to None.
+		if (IsRespawnSpectating)
+			return WaitingForRespawn && OWInput.GetInputMode() is InputMode.None or InputMode.Character;
+		return OnRespawnMap || (CompanionSession.CanType && OWInput.GetInputMode() == InputMode.Character
+			&& PlayerTransformSync.LocalInstance?.Player?.IsDead != true);
+	}
 
 	private static bool IsSpectateKeyHeld()
 	{
@@ -112,16 +148,19 @@ public class SpectateManager : MonoBehaviour, IAddComponentOnStart, SunLightCont
 	public void StartSpectating()
 	{
 		if (!CompanionSession.Enabled || CompanionSession.FinaleActive || IsSpectating || PlayerTransformSync.LocalInstance == null
-			|| PlayerState.IsDead() || !IsAlive(PlayerTransformSync.LocalInstance.Player))
+			|| PlayerState.IsDead())
 		{
 			return;
 		}
 
+		var fromMap = OnRespawnMap;
+		if (fromMap ? !CanUseSpectateShortcuts() : !IsAlive(PlayerTransformSync.LocalInstance.Player)) return;
+
 		// Leave the cockpit, projection pools and other dedicated cameras in control.
 		var source = Locator.GetPlayerCamera();
-		if (source == null || source.mainCamera == null || !source.mainCamera.enabled
-			|| Locator.GetActiveCamera() != source || OWInput.GetInputMode() != InputMode.Character
-			|| OWInput.IsChangePending() || PlayerState.IsAttached())
+		if (source == null || source.mainCamera == null || OWInput.IsChangePending()
+			|| (!fromMap && (PlayerState.IsAttached() || !source.mainCamera.enabled || Locator.GetActiveCamera() != source
+				|| OWInput.GetInputMode() != InputMode.Character)))
 		{
 			PlayerStatusHUD.Notify(Localize(
 				"Return to character view to spectate",
@@ -137,6 +176,12 @@ public class SpectateManager : MonoBehaviour, IAddComponentOnStart, SunLightCont
 			return;
 		}
 
+		if (fromMap)
+		{
+			// ExitMapView also restores sector rendering, lights, markers and audio.
+			_respawnMap = Locator.GetMapController();
+			GuardCameraSwitch(source, _respawnMap.ExitMapView);
+		}
 		_localCamera = source;
 		_localAudioListener = source.GetComponent<AudioListener>();
 		_localAudioListenerWasEnabled = _localAudioListener != null && _localAudioListener.enabled;
@@ -159,6 +204,7 @@ public class SpectateManager : MonoBehaviour, IAddComponentOnStart, SunLightCont
 		}
 		QSBSpectateInput.SetSpectateInputEnabled(true);
 		SwitchCamera(_spectateCamera);
+		if (fromMap) _respawnMap._activeCam = source;
 	}
 
 	// Keep the normal camera listeners, but identify our two synchronous switches
@@ -182,13 +228,16 @@ public class SpectateManager : MonoBehaviour, IAddComponentOnStart, SunLightCont
 		return settings;
 	}
 
-	private static void SwitchCamera(OWCamera camera)
+	private static void SwitchCamera(OWCamera camera) =>
+		GuardCameraSwitch(camera, () => GlobalMessenger<OWCamera>.FireEvent("SwitchActiveCamera", camera));
+
+	private static void GuardCameraSwitch(OWCamera camera, System.Action switchView)
 	{
 		var previous = _switchingTo;
 		_switchingTo = camera;
 		try
 		{
-			GlobalMessenger<OWCamera>.FireEvent("SwitchActiveCamera", camera);
+			switchView();
 		}
 		finally
 		{
@@ -196,7 +245,9 @@ public class SpectateManager : MonoBehaviour, IAddComponentOnStart, SunLightCont
 		}
 	}
 
-	public void StopSpectating()
+	public void StopSpectating() => StopSpectating(true);
+
+	private void StopSpectating(bool resumeMap)
 	{
 		if (!IsSpectating)
 		{
@@ -212,6 +263,8 @@ public class SpectateManager : MonoBehaviour, IAddComponentOnStart, SunLightCont
 		RestoreTargetVisuals();
 
 		var active = Locator.GetActiveCamera();
+		var respawnMap = _respawnMap;
+		_respawnMap = null;
 		var restoreLocalCamera = _localCamera != null && (active == _spectateCamera || active == null);
 		var map = Locator.GetMapController();
 		if (map != null && _spectateCamera != null && map._activeCam == _spectateCamera)
@@ -246,6 +299,12 @@ public class SpectateManager : MonoBehaviour, IAddComponentOnStart, SunLightCont
 		{
 			_localCamera.enabled = true;
 			SwitchCamera(_localCamera);
+			if (resumeMap && respawnMap != null && WaitingForRespawn && !respawnMap._isMapMode)
+			{
+				respawnMap.enabled = true;
+				respawnMap._isObservatoryMap = true;
+				GuardCameraSwitch(respawnMap._mapCamera, () => respawnMap.EnterMapView(null));
+			}
 		}
 
 		_spectateCamera = null;
@@ -258,7 +317,7 @@ public class SpectateManager : MonoBehaviour, IAddComponentOnStart, SunLightCont
 			Destroy(_spectateBaseProfile);
 			_spectateBaseProfile = null;
 		}
-		PlayerStatusHUD.Notify(Localize("Stopped spectating", "已停止观战"));
+		if (resumeMap) PlayerStatusHUD.Notify(Localize("Stopped spectating", "已停止观战"));
 	}
 
 	private void SpectatePlayer(PlayerInfo player)
@@ -301,6 +360,16 @@ public class SpectateManager : MonoBehaviour, IAddComponentOnStart, SunLightCont
 			return;
 		}
 
+		// Map and None normally reject gameplay shortcuts. Only the respawn
+		// map and its spectator camera may use the spectate key in these modes.
+		if (Keyboard.current != null && Keyboard.current[QSBCore.SpectateKey].wasPressedThisFrame
+			&& (IsRespawnSpectating || OnRespawnMap) && CanUseSpectateShortcuts())
+		{
+			if (IsRespawnSpectating) StopSpectating();
+			else StartSpectating();
+			return;
+		}
+
 		if (Keyboard.current != null && CanUseSpectateShortcuts()
 			&& Keyboard.current[ModeToggleKey].wasPressedThisFrame)
 		{
@@ -320,7 +389,8 @@ public class SpectateManager : MonoBehaviour, IAddComponentOnStart, SunLightCont
 		}
 
 		if (PlayerTransformSync.LocalInstance == null
-			|| PlayerState.IsDead() || !IsAlive(PlayerTransformSync.LocalInstance.Player)
+			|| PlayerState.IsDead() || !CompanionSession.Enabled
+			|| (IsRespawnSpectating ? !WaitingForRespawn : !IsAlive(PlayerTransformSync.LocalInstance.Player))
 			|| _spectateCamera == null || _localCamera == null || Locator.GetActiveCamera() != _spectateCamera)
 		{
 			StopSpectating();
@@ -369,11 +439,11 @@ public class SpectateManager : MonoBehaviour, IAddComponentOnStart, SunLightCont
 
 		PlayerStatusHUD.Notify(HoldToSpectate
 			? Localize(
-				"Spectate mode: HOLD B (release to exit, H to switch)",
-				"观战模式：按住 B（松开退出，H 切换）")
+				$"Spectate mode: HOLD {QSBCore.SpectateKey} (release to exit, {ModeToggleKey} to switch)",
+				$"观战模式：按住 {QSBCore.SpectateKey}（松开退出，{ModeToggleKey} 切换）")
 			: Localize(
-				"Spectate mode: TOGGLE B (H to switch)",
-				"观战模式：持续（按 B 开关，H 切换）"));
+				$"Spectate mode: TOGGLE {QSBCore.SpectateKey} ({ModeToggleKey} to switch)",
+				$"观战模式：持续（按 {QSBCore.SpectateKey} 开关，{ModeToggleKey} 切换）"));
 	}
 
 	private void LateUpdate()

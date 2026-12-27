@@ -11,6 +11,31 @@ public class OwnedWorldObjectMessage : QSBWorldObjectMessage<IOwnedWorldObject, 
 {
 	public OwnedWorldObjectMessage(uint owner) : base(owner) { }
 
+	public override bool AllowRelay(bool fromHost) => fromHost || Data == 0 || Data == From;
+
+	public override bool ShouldReceive
+	{
+		get
+		{
+			if (!base.ShouldReceive)
+			{
+				return false;
+			}
+
+			if (Data == 0)
+			{
+				return WorldObject.Owner == From || WorldObject.Owner == 0 || From == QSBPlayerManager.HostPlayerId;
+			}
+
+			if (Data != From)
+			{
+				return From == QSBPlayerManager.HostPlayerId;
+			}
+
+			return true;
+		}
+	}
+
 	public override void OnReceiveLocal() => WorldObject.Owner = Data;
 
 	public override void OnReceiveRemote()

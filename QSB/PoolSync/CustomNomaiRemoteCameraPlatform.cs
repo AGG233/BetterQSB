@@ -55,6 +55,7 @@ public class CustomNomaiRemoteCameraPlatform : NomaiShared
 	private NomaiRemoteCameraPlatform _oldPlatform;
 	private bool _anyoneStillOnPlatform;
 	private bool _wasLocalInBounds;
+	private bool _enteredRemoteCamera;
 	private CameraState _cameraState;
 	private readonly Dictionary<PlayerInfo, GameObject> _playerToHologram = new();
 
@@ -133,6 +134,10 @@ public class CustomNomaiRemoteCameraPlatform : NomaiShared
 		if (_cameraState is CameraState.Connected or CameraState.Connecting_FadeIn or CameraState.Connecting_FadeOut)
 		{
 			DisconnectCamera();
+		}
+
+		if (_enteredRemoteCamera && _slavePlatform != null)
+		{
 			SwitchToPlayerCamera();
 		}
 
@@ -276,6 +281,7 @@ public class CustomNomaiRemoteCameraPlatform : NomaiShared
 
 		if (_cameraState == CameraState.Disconnected && !_platformActive && _poolT == 0f)
 		{
+			_slavePlatform = null;
 			enabled = false;
 		}
 	}
@@ -285,7 +291,7 @@ public class CustomNomaiRemoteCameraPlatform : NomaiShared
 		_poolT = Mathf.MoveTowards(_poolT, target, Time.deltaTime / length);
 		if (OWMath.ApproxEquals(_poolT, target))
 		{
-			if (_slavePlatform != null && target == 0f)
+			if (_slavePlatform != null && target == 0f && _cameraState == CameraState.Disconnected && !_platformActive)
 			{
 				_slavePlatform = null;
 			}
@@ -294,6 +300,10 @@ public class CustomNomaiRemoteCameraPlatform : NomaiShared
 		}
 
 		UpdatePoolRenderer();
+		if (_slavePlatform == null)
+		{
+			return;
+		}
 		_slavePlatform._poolT = _poolT;
 		_slavePlatform.UpdatePoolRenderer();
 	}
@@ -477,6 +487,7 @@ public class CustomNomaiRemoteCameraPlatform : NomaiShared
 
 	private void SwitchToRemoteCamera()
 	{
+		_enteredRemoteCamera = true;
 		new EnterLeaveMessage(EnterLeaveType.EnterPlatform, CustomPlatformList.IndexOf(this)).Send();
 		GlobalMessenger.FireEvent("EnterNomaiRemoteCamera");
 		_slavePlatform.RevealFactID();
@@ -517,6 +528,7 @@ public class CustomNomaiRemoteCameraPlatform : NomaiShared
 
 	private void SwitchToPlayerCamera()
 	{
+		_enteredRemoteCamera = false;
 		if (QSBCore.Helper.Interaction.ModExists("xen.CommonCameraUtility"))
 		{
 			// this is a really fucking dumb fix, but i cannot be

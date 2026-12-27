@@ -20,6 +20,7 @@ public class QSBStandaloneProfileManager : IProfileManager
 	private const string _tempDirectory = "/Temp";
 	private const string _gameSaveFilename = "data.owsave";
 	private const string _gameSaveMultFilename = "data_mult.owsave";
+	private const string CompanionIdFilename = "companion-profile-id";
 	private const string _gameSettingsFilename = "player.owsett";
 	private const string _gfxSettingsFilename = "graphics.owsett";
 	private const string _legacyInputBindingSettingsFilename = "input.owsett";
@@ -31,6 +32,7 @@ public class QSBStandaloneProfileManager : IProfileManager
 	private string _profileBackupPath;
 	private int _fileOpsBusyLocks;
 	private GameSave _pendingGameSave;
+	private bool _pendingGameSaveIsMultiplayer;
 	private SettingsSave _pendingSettingsSave;
 	private GraphicSettings _pendingGfxSettingsSave;
 	private string _pendingInputJSONSave = "";
@@ -58,7 +60,64 @@ public class QSBStandaloneProfileManager : IProfileManager
 
 	public string currentProfileInputJSON => currentProfile?.inputJSON;
 
-	public QSBProfileData currentProfile { get; private set; }
+	private QSBProfileData _currentProfile;
+	public QSBProfileData currentProfile
+	{
+		get => _currentProfile;
+		private set
+		{
+			_currentProfile = value;
+			_cachedCompanionProfileId = null;
+		}
+	}
+	private string _cachedCompanionProfileId;
+
+	private static string WriteNewCompanionProfileId(string idPath)
+	{
+		var created = Guid.NewGuid().ToString("N");
+		var tmpPath = idPath + ".tmp";
+		File.WriteAllText(tmpPath, created);
+		File.Delete(idPath);
+		File.Move(tmpPath, idPath);
+		return created;
+	}
+
+	internal string GetOrCreateCompanionProfileId()
+	{
+		var name = currentProfile?.profileName;
+		if (string.IsNullOrEmpty(name) || string.IsNullOrEmpty(_profilesPath))
+		{
+			return "";
+		}
+		if (_cachedCompanionProfileId != null)
+		{
+			return _cachedCompanionProfileId;
+		}
+		try
+		{
+			var dir = Path.Combine(_profilesPath, name);
+			if (!Directory.Exists(dir))
+			{
+				Directory.CreateDirectory(dir);
+			}
+			var idPath = Path.Combine(dir, CompanionIdFilename);
+			if (File.Exists(idPath))
+			{
+				var existing = File.ReadAllText(idPath).Trim();
+				if (Guid.TryParseExact(existing, "N", out _))
+				{
+					_cachedCompanionProfileId = existing;
+					return existing;
+				}
+			}
+			_cachedCompanionProfileId = WriteNewCompanionProfileId(idPath);
+			return _cachedCompanionProfileId;
+		}
+		catch (Exception)
+		{
+			return "";
+		}
+	}
 
 	public QSBProfileData mostRecentProfile
 		=> profiles.OrderByDescending(profile => profile.lastModifiedTime).FirstOrDefault();
@@ -76,7 +135,7 @@ public class QSBStandaloneProfileManager : IProfileManager
 	public bool hasPendingSaveOperation => _pendingGameSave != null
 		|| _pendingSettingsSave != null
 		|| _pendingGfxSettingsSave != null
-		|| _pendingInputJSONSave != "";
+		|| !string.IsNullOrEmpty(_pendingInputJSONSave);
 
 
 	public int profileCharacterLimit => _profileNameCharLimit;
@@ -103,6 +162,7 @@ public class QSBStandaloneProfileManager : IProfileManager
 	{
 		_fileOpsBusyLocks = 0;
 		_pendingGameSave = null;
+		_pendingGameSaveIsMultiplayer = false;
 		_pendingSettingsSave = null;
 		_pendingGfxSettingsSave = null;
 		_pendingInputJSONSave = "";
@@ -183,30 +243,96 @@ public class QSBStandaloneProfileManager : IProfileManager
 		_fileOpsBusyLocks--;
 	}
 
+	public GameSave CloneGameSave(GameSave source)
+	{
+		if (source == null)
+		{
+			return new GameSave();
+		}
+
+		if (_jsonSerializer == null)
+		{
+			_jsonSerializer = new JsonSerializer
+			{
+				SerializationBinder = new VersionDeserializationBinder()
+			};
+		}
+
+		using var stringWriter = new StringWriter();
+		using (var jsonWriter = new JsonTextWriter(stringWriter))
+		{
+			_jsonSerializer.Serialize(jsonWriter, source);
+		}
+
+		using var stringReader = new StringReader(stringWriter.ToString());
+		using var jsonReader = new JsonTextReader(stringReader);
+		return _jsonSerializer.Deserialize<GameSave>(jsonReader) ?? new GameSave();
+	}
+
 	public void PerformPendingSaveOperation()
 	{
 		if (!isBusyWithFileOps && !LoadManager.IsBusy())
 		{
-			TrySaveProfile(currentProfile, _pendingGameSave, _pendingSettingsSave, _pendingGfxSettingsSave, _pendingInputJSONSave);
+			var pendingGameSave = _pendingGameSave;
+			var pendingGameSaveIsMultiplayer = _pendingGameSaveIsMultiplayer;
+			var pendingSettingsSave = _pendingSettingsSave;
+			var pendingGfxSettingsSave = _pendingGfxSettingsSave;
+			var pendingInputJSONSave = string.IsNullOrEmpty(_pendingInputJSONSave) ? null : _pendingInputJSONSave;
+
 			_pendingGameSave = null;
+			_pendingGameSaveIsMultiplayer = false;
 			_pendingSettingsSave = null;
 			_pendingGfxSettingsSave = null;
 			_pendingInputJSONSave = "";
+
+			TrySaveProfile(currentProfile, pendingGameSave, pendingSettingsSave, pendingGfxSettingsSave, pendingInputJSONSave, pendingGameSaveIsMultiplayer);
 		}
 	}
 
 	public void SaveGame(GameSave gameSave, SettingsSave settSave, GraphicSettings graphicSettings, string inputBindings)
 	{
+		var isMultiplayer = QSBCore.IsInMultiplayer;
+		if (gameSave != null && currentProfile != null)
+		{
+			if (!isMultiplayer && ReferenceEquals(gameSave, currentProfile.multiplayerGameSave))
+			{
+				DebugLog.ToConsole("Refusing to write multiplayer save object into singleplayer save slot!", MessageType.Error);
+				gameSave = null;
+			}
+			else if (isMultiplayer && ReferenceEquals(gameSave, currentProfile.gameSave))
+			{
+				DebugLog.ToConsole("Cloning singleplayer save object before writing to multiplayer save slot.", MessageType.Warning);
+				gameSave = CloneGameSave(gameSave);
+			}
+		}
+
 		if (isBusyWithFileOps || LoadManager.IsBusy())
 		{
-			_pendingGameSave = gameSave;
-			_pendingSettingsSave = settSave;
-			_pendingGfxSettingsSave = graphicSettings;
-			_pendingInputJSONSave = inputBindings;
+			if (gameSave != null)
+			{
+				_pendingGameSave = gameSave;
+				_pendingGameSaveIsMultiplayer = isMultiplayer;
+			}
+
+			if (settSave != null)
+			{
+				_pendingSettingsSave = settSave;
+			}
+
+			if (graphicSettings != null)
+			{
+				_pendingGfxSettingsSave = graphicSettings;
+			}
+
+			if (inputBindings != null)
+			{
+				_pendingInputJSONSave = inputBindings;
+			}
+
 			return;
 		}
 
-		TrySaveProfile(currentProfile, gameSave, settSave, graphicSettings, inputBindings);
+		TrySaveProfile(currentProfile, gameSave, settSave, graphicSettings, inputBindings, isMultiplayer);
 	}
 
 	private void InitializeProfileData()
@@ -628,7 +754,7 @@ public class QSBStandaloneProfileManager : IProfileManager
 		MarkBusyWithFileOps(isBusy: false);
 	}
 
-	private bool TrySaveProfile(QSBProfileData profileData, GameSave gameSave, SettingsSave settingsSave, GraphicSettings graphicsSettings, string inputJson)
+	private bool TrySaveProfile(QSBProfileData profileData, GameSave gameSave, SettingsSave settingsSave, GraphicSettings graphicsSettings, string inputJson, bool isMultiplayer = false, bool isNewProfile = false)
 	{
 		if (profileData == null)
 		{
@@ -700,7 +826,7 @@ public class QSBStandaloneProfileManager : IProfileManager
 			SaveData(tempProfileManifestPath, profileData);
 			if (gameSave != null)
 			{
-				if (QSBCore.IsInMultiplayer)
+				if (isMultiplayer)
 				{
 					profileData.multiplayerGameSave = SaveData(tempMultSaveDataPath, gameSave);
 				}
@@ -753,14 +879,20 @@ public class QSBStandaloneProfileManager : IProfileManager
 				File.Copy(inputsPath, backupInputsPath, overwrite: true);
 			}
 
-			// delete old files and move temp files
+			// Older versions could leave a valid identity behind after deleting the manifest.
+			// Replace it before making a new profile visible, even when its directory exists.
+			if (isNewProfile)
+			{
+				WriteNewCompanionProfileId(Path.Combine(profilePath, CompanionIdFilename));
+			}
 
+			// delete old files and move temp files
 			File.Delete(profileManifestPath);
 			File.Move(tempProfileManifestPath, profileManifestPath);
 
 			if (gameSave != null)
 			{
-				if (QSBCore.IsInMultiplayer)
+				if (isMultiplayer)
 				{
 					File.Delete(multSaveDataPath);
 					File.Move(tempMultSaveDataPath, multSaveDataPath);
@@ -856,7 +988,7 @@ public class QSBStandaloneProfileManager : IProfileManager
 		{
 			for (var i = 0; i < profiles.Count; i++)
 			{
-				if (profiles[i].profileName == profileName)
+				if (string.Equals(profiles[i].profileName, profileName, StringComparison.OrdinalIgnoreCase))
 				{
 					result = false;
 				}
@@ -893,7 +1025,7 @@ public class QSBStandaloneProfileManager : IProfileManager
 			profileData.settingsSave = settingsSave;
 			profileData.graphicsSettings = graphicSettings;
 			profileData.inputJSON = text;
-			savedProfile = TrySaveProfile(profileData, gameSave, settingsSave, graphicSettings, text);
+			savedProfile = TrySaveProfile(profileData, gameSave, settingsSave, graphicSettings, text, isNewProfile: true);
 			if (savedProfile)
 			{
 				if (currentProfile != null && currentProfile.profileName != string.Empty)
@@ -1079,6 +1211,22 @@ public class QSBStandaloneProfileManager : IProfileManager
 			{
 				File.Delete(backupInputsPath);
 				DebugLog.DebugWrite("Delete " + backupInputsPath);
+			}
+
+			var companionIdPath = Path.Combine(profilePath, CompanionIdFilename);
+			if (File.Exists(companionIdPath))
+			{
+				File.Delete(companionIdPath);
+			}
+			var companionIdTmpPath = companionIdPath + ".tmp";
+			if (File.Exists(companionIdTmpPath))
+			{
+				File.Delete(companionIdTmpPath);
+			}
+			if (ReferenceEquals(currentProfile, profileData)
+				|| (currentProfile != null && string.Equals(currentProfile.profileName, profileData.profileName, StringComparison.OrdinalIgnoreCase)))
+			{
+				currentProfile = null;
 			}
 
 			profiles.Remove(profileData);

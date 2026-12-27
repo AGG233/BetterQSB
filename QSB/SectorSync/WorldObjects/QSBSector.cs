@@ -43,6 +43,11 @@ public class QSBSector : WorldObject<Sector>
 			return false;
 		}
 
+		if (!OWMath.ApproxEquals(AttachedObject.transform.lossyScale.x, 1f))
+		{
+			return false;
+		}
+
 		if (AttachedObject.name is "Sector_Shuttle" or "Sector_NomaiShuttleInterior")
 		{
 			if (QSBSceneManager.CurrentScene == OWScene.SolarSystem)
@@ -78,7 +83,8 @@ public class QSBSector : WorldObject<Sector>
 
 	public float GetScore(OWRigidbody rigidbody)
 	{
-		var sqrDistance = (AttachedObject._triggerRoot.transform.position - rigidbody.GetPosition()).sqrMagnitude;
+		var referenceTransform = AttachedObject._triggerRoot != null ? AttachedObject._triggerRoot.transform : AttachedObject.transform;
+		var sqrDistance = (referenceTransform.position - rigidbody.GetPosition()).sqrMagnitude;
 		var radius = GetRadius();
 		var sqrVelocity = GetSqrVelocity(rigidbody);
 

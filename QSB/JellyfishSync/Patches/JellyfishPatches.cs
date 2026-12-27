@@ -3,6 +3,7 @@ using QSB.JellyfishSync.Messages;
 using QSB.JellyfishSync.WorldObjects;
 using QSB.Messaging;
 using QSB.Patches;
+using QSB.Utility;
 using QSB.WorldSync;
 
 namespace QSB.JellyfishSync.Patches;
@@ -28,7 +29,12 @@ public class JellyfishPatches : QSBPatch
 			{
 				__instance._isRising = false;
 				__instance._attractiveFluidVolume.SetVolumeActivation(true);
-				__instance.GetWorldObject<QSBJellyfish>().SendMessage(new JellyfishRisingMessage(false));
+				if (QSBCore.IsHost
+					&& QSBSceneManager.CurrentScene == OWScene.SolarSystem
+					&& __instance.TryGetWorldObject<QSBJellyfish>(out var qsbJellyfish))
+				{
+					qsbJellyfish.SendMessage(new JellyfishRisingMessage(false));
+				}
 				return false;
 			}
 		}
@@ -39,7 +45,12 @@ public class JellyfishPatches : QSBPatch
 			{
 				__instance._isRising = true;
 				__instance._attractiveFluidVolume.SetVolumeActivation(false);
-				__instance.GetWorldObject<QSBJellyfish>().SendMessage(new JellyfishRisingMessage(true));
+				if (QSBCore.IsHost
+					&& QSBSceneManager.CurrentScene == OWScene.SolarSystem
+					&& __instance.TryGetWorldObject<QSBJellyfish>(out var qsbJellyfish))
+				{
+					qsbJellyfish.SendMessage(new JellyfishRisingMessage(true));
+				}
 			}
 		}
 

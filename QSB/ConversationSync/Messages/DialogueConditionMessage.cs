@@ -9,6 +9,8 @@ public class DialogueConditionMessage : QSBMessage<(string Name, bool State)>
 
 	public override void OnReceiveRemote()
 	{
+		QSB.Companion.KnowledgeProgressPolicy.RecordRemoteDialogueCondition(Data.Name, Data.State);
+
 		if (QSBCore.IsHost)
 		{
 			QSBWorldSync.SetDialogueCondition(Data.Name, Data.State);

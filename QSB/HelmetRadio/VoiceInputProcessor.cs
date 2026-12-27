@@ -30,6 +30,9 @@ internal sealed class VoiceInputProcessor : IDisposable
 	// 48 kHz framing buffers.
 	private readonly float[] _hopIn48k = new float[Hop48k];
 	private readonly float[] _hopOut48k = new float[Hop48k];
+	private readonly float[] _mic160 = new float[Hop16k];
+	private readonly float[] _ref160 = new float[Hop16k];
+	private readonly float[] _out160 = new float[Hop16k];
 	private int _hopFill;
 	private readonly float[] _frame16k = new float[Frame16k];
 	private readonly float[] _rawFrame16k = new float[Frame16k];
@@ -48,6 +51,8 @@ internal sealed class VoiceInputProcessor : IDisposable
 
 	public VoiceDenoiserMode ActiveMode => _denoiser?.ActiveMode ?? VoiceDenoiserMode.Off;
 	public string ActiveBackendName => _denoiser?.ActiveBackendName ?? "Off";
+	public bool UsesEchoReference => _denoiser?.UsesEchoReference == true;
+	public bool MissingOptionalDll => _denoiser?.MissingOptionalDll == true;
 	public float InputLevel => _inputLevel;
 	public float CurrentThreshold => _currentThreshold;
 	public float AgcGain => _agcGain;
@@ -64,7 +69,7 @@ internal sealed class VoiceInputProcessor : IDisposable
 		SetMode(VoiceDenoiserMode.Spectral);
 	}
 
-	public void SetMode(VoiceDenoiserMode mode)
+	public void SetMode(VoiceDenoiserMode mode, bool offline = false)
 	{
 		if (mode == _configuredMode && _denoiser != null)
 		{
@@ -73,7 +78,7 @@ internal sealed class VoiceInputProcessor : IDisposable
 
 		_configuredMode = mode;
 		_denoiser?.Dispose();
-		_denoiser = VoiceDenoiserFactory.Create(mode);
+		_denoiser = VoiceDenoiserFactory.Create(mode, offline);
 	}
 
 	public void Reset()
@@ -93,6 +98,7 @@ internal sealed class VoiceInputProcessor : IDisposable
 		_expanderGain = 1f;
 		_agcGain = 1f;
 		_denoiser?.Reset();
+		ResetNoiseTracking();
 	}
 
 	public void ResetNoiseTracking()
@@ -113,7 +119,8 @@ internal sealed class VoiceInputProcessor : IDisposable
 		float userGain,
 		float manualThreshold,
 		bool autoGainEnabled,
-		Action<float[], bool, float> onFrame)
+		Action<float[], bool, float> onFrame,
+		Func<float[], bool> readReference16k = null)
 	{
 		_hopIn48k[_hopFill++] = sample;
 		if (_hopFill < Hop48k)
@@ -122,14 +129,15 @@ internal sealed class VoiceInputProcessor : IDisposable
 		}
 
 		_hopFill = 0;
-		ProcessHop48k(userGain, manualThreshold, autoGainEnabled, onFrame);
+		ProcessHop48k(userGain, manualThreshold, autoGainEnabled, onFrame, readReference16k);
 	}
 
 	private void ProcessHop48k(
 		float userGain,
 		float manualThreshold,
 		bool autoGainEnabled,
-		Action<float[], bool, float> onFrame)
+		Action<float[], bool, float> onFrame,
+		Func<float[], bool> readReference16k)
 	{
 		var denoiseOn = _denoiser != null && _denoiser.ActiveMode != VoiceDenoiserMode.Off;
 
@@ -159,32 +167,64 @@ internal sealed class VoiceInputProcessor : IDisposable
 			_hopIn48k[i] = y;
 		}
 
-		// 2. Pluggable 48 kHz denoiser.
 		float neuralVad;
-		if (_denoiser != null)
+		if (_denoiser != null && _denoiser.Uses16kPipeline)
 		{
-			neuralVad = _denoiser.ProcessFrame48k(_hopIn48k, _hopOut48k);
+			// Anti-aliasing 7.2 kHz LPF + exact 3:1 decimation BEFORE 16 kHz AEC/WPE/GTCRN/LocalVQE.
+			var d = 0;
+			for (var i = 0; i < Hop48k; i++)
+			{
+				var lp = _antiAliasLp.Process(_hopIn48k[i]);
+				if (i % 3 == 2)
+				{
+					_mic160[d++] = lp;
+				}
+			}
+
+			if (readReference16k != null && _denoiser.UsesEchoReference)
+			{
+				if (!readReference16k(_ref160))
+				{
+					Array.Clear(_ref160, 0, Hop16k);
+				}
+			}
+			else
+			{
+				Array.Clear(_ref160, 0, Hop16k);
+			}
+
+			neuralVad = _denoiser.ProcessFrame16k(_mic160, _ref160, _out160);
+			Array.Copy(_out160, 0, _frame16k, _frame16kFill, Hop16k);
+			_frame16kFill += Hop16k;
 		}
 		else
 		{
-			Array.Copy(_hopIn48k, 0, _hopOut48k, 0, Hop48k);
-			neuralVad = -1f;
+			// 2. Pluggable 48 kHz denoiser (Off / Spectral C# / PureVox / optional DeepFilterNet).
+			if (_denoiser != null)
+			{
+				neuralVad = _denoiser.ProcessFrame48k(_hopIn48k, _hopOut48k);
+			}
+			else
+			{
+				Array.Copy(_hopIn48k, 0, _hopOut48k, 0, Hop48k);
+				neuralVad = -1f;
+			}
+
+			// 3. Anti-aliasing 7.2 kHz LPF + exact 3:1 decimation (480 -> 160 samples @ 16 kHz).
+			for (var i = 0; i < Hop48k; i++)
+			{
+				var lp = _antiAliasLp.Process(_hopOut48k[i]);
+				if (i % 3 == 2)
+				{
+					_frame16k[_frame16kFill++] = lp;
+				}
+			}
 		}
 
 		if (neuralVad >= 0f)
 		{
 			_hopVadSum += neuralVad;
 			_hopVadCount++;
-		}
-
-		// 3. Anti-aliasing 7.2 kHz LPF + exact 3:1 decimation (480 -> 160 samples @ 16 kHz).
-		for (var i = 0; i < Hop48k; i++)
-		{
-			var lp = _antiAliasLp.Process(_hopOut48k[i]);
-			if (i % 3 == 2)
-			{
-				_frame16k[_frame16kFill++] = lp;
-			}
 		}
 
 		if (_frame16kFill < Frame16k)
@@ -333,8 +373,10 @@ internal sealed class VoiceInputProcessor : IDisposable
 		float userGain,
 		float manualThreshold,
 		bool autoGainEnabled,
-		bool bypassAll)
+		bool bypassAll,
+		Func<bool> cancelled = null)
 	{
+		if (cancelled?.Invoke() == true) return Array.Empty<float>();
 		if (raw48k == null || sampleCount <= 0) return Array.Empty<float>();
 		var count = Math.Min(sampleCount, raw48k.Length);
 		var outLen = count / 3;
@@ -345,6 +387,7 @@ internal sealed class VoiceInputProcessor : IDisposable
 			var rawOut = new float[outLen];
 			for (var i = 0; i < outLen; i++)
 			{
+				if (i % Hop48k == 0 && cancelled?.Invoke() == true) return Array.Empty<float>();
 				var k = i * 3;
 				var avg = (raw48k[k] + raw48k[k + 1] + raw48k[k + 2]) * (1f / 3f);
 				rawOut[i] = SoftLimit(avg * userGain);
@@ -354,20 +397,82 @@ internal sealed class VoiceInputProcessor : IDisposable
 
 		var result = new float[outLen];
 		var writePos = 0;
+		var skipSamples = 0;
+		Action<float[], bool, float> onFrame = (frame16k, _, _) =>
+		{
+			var srcOffset = 0;
+			var available = Frame16k;
+			if (skipSamples > 0)
+			{
+				var toSkip = Math.Min(skipSamples, available);
+				skipSamples -= toSkip;
+				srcOffset += toSkip;
+				available -= toSkip;
+			}
+			if (available <= 0) return;
+			var copy = Math.Min(available, outLen - writePos);
+			if (copy > 0)
+			{
+				Array.Copy(frame16k, srcOffset, result, writePos, copy);
+				writePos += copy;
+			}
+		};
+
 		using (var proc = new VoiceInputProcessor())
 		{
-			proc.SetMode(mode);
+			proc.SetMode(mode, offline: true);
+			proc.Reset();
+			if (proc._denoiser is IVoice16kFlushable startup)
+			{
+				skipSamples = startup.StartupDelaySamples;
+			}
 			for (var i = 0; i < count; i++)
 			{
-				proc.PushSample48k(raw48k[i], userGain, manualThreshold, autoGainEnabled, (frame16k, _, _) =>
+				if (i % Hop48k == 0 && cancelled?.Invoke() == true) return Array.Empty<float>();
+				proc.PushSample48k(raw48k[i], userGain, manualThreshold, autoGainEnabled, onFrame);
+			}
+
+			// Flush any remaining partial hop/frame by zero-padding up to the next 20 ms boundary
+			// so the tail 0..20 ms contains real denoised audio instead of trailing zeros.
+			if (writePos < outLen && (proc._hopFill > 0 || proc._frame16kFill > 0))
+			{
+				var padSamples = proc._hopFill > 0 ? (Hop48k - proc._hopFill) : 0;
+				var frame16kAfterHop = proc._frame16kFill + (proc._hopFill > 0 ? Hop16k : 0);
+				if (frame16kAfterHop < Frame16k)
 				{
-					var copy = Math.Min(Frame16k, outLen - writePos);
-					if (copy > 0)
+					padSamples += Hop48k;
+				}
+				for (var i = 0; i < padSamples; i++)
+				{
+					proc.PushSample48k(0f, userGain, manualThreshold, autoGainEnabled, onFrame);
+				}
+			}
+
+			// Drain buffered 16 kHz STFT/WPE/prebuffer tail frames so output stays aligned with bypassAll.
+			if (proc._denoiser is IVoice16kFlushable flushable && flushable.StartupDelaySamples > 0 && writePos < outLen)
+			{
+				var tail160 = new float[Voice16kFrameQueue.FrameSize];
+				var totalGain = userGain * proc._agcGain;
+				while (writePos < outLen && flushable.TryFlushTail160(tail160))
+				{
+					var srcOffset = 0;
+					var available = tail160.Length;
+					if (skipSamples > 0)
 					{
-						Array.Copy(frame16k, 0, result, writePos, copy);
-						writePos += copy;
+						var toSkip = Math.Min(skipSamples, available);
+						skipSamples -= toSkip;
+						srcOffset += toSkip;
+						available -= toSkip;
 					}
-				});
+					if (available <= 0) continue;
+					var copy = Math.Min(available, outLen - writePos);
+					for (var j = 0; j < copy; j++)
+					{
+						var v = SoftLimit(tail160[srcOffset + j] * totalGain * proc._expanderGain);
+						result[writePos + j] = v;
+					}
+					writePos += copy;
+				}
 			}
 		}
 		return result;

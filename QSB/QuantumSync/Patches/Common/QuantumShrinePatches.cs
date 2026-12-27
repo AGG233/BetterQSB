@@ -3,6 +3,7 @@ using QSB.Messaging;
 using QSB.Patches;
 using QSB.Player;
 using QSB.QuantumSync.Messages;
+using QSB.QuantumSync.Patches.Server;
 using QSB.QuantumSync.WorldObjects;
 using QSB.WorldSync;
 using System.Linq;
@@ -27,11 +28,12 @@ public class QuantumShrinePatches : QSBPatch
 			}
 		}
 
+		var moon = Locator.GetQuantumMoon();
 		var playersInMoon = QSBPlayerManager.PlayerList
-			.Where(x => x.IsInMoon && PlayerInterference.CanInfluenceWorld(x))
+			.Where(x => (moon != null ? ServerQuantumMoonPatches.IsPlayerInMoon(moon, x) : (!x.IsDeadOrAwaitingRespawn && x.IsInMoon)) && PlayerInterference.CanInfluenceWorld(x))
 			.ToList();
 
-		if (playersInMoon.Any(player => !player.IsInShrine))
+		if (playersInMoon.Any(player => !(moon != null ? ServerQuantumMoonPatches.IsPlayerInShrine(moon, player) : (!player.IsDeadOrAwaitingRespawn && player.IsInShrine))))
 		{
 			__result = false;
 			return false;

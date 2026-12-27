@@ -29,14 +29,55 @@ public class FlyShipMessage : QSBMessage<bool>
 
 	public FlyShipMessage(bool flying) : base(flying) { }
 
+	public override bool AllowRelay(bool fromHost)
+	{
+		var ship = ShipManager.Instance;
+		if (ship == null)
+		{
+			return fromHost;
+		}
+		if (Data && ship.CurrentFlyer == From)
+		{
+			// Suppress duplicate EnterFlightConsole broadcasts from the current flyer.
+			return false;
+		}
+		if (fromHost)
+		{
+			return !Data || ship.CurrentFlyer is 0 or uint.MaxValue;
+		}
+		var player = QSBPlayerManager.PlayerExists(From) ? QSBPlayerManager.GetPlayer(From) : null;
+		if (player == null || player.IsDeadOrAwaitingRespawn || !player.IsReady)
+		{
+			return false;
+		}
+		if (Data)
+		{
+			return ship.CurrentFlyer is 0 or uint.MaxValue;
+		}
+		return ship.CurrentFlyer == From;
+	}
+
 	public override bool ShouldReceive => QSBWorldSync.AllObjectsReady;
 
 	public override void OnReceiveLocal() => OnReceiveRemote();
 
 	public override void OnReceiveRemote()
 	{
+		var ship = ShipManager.Instance;
+		if (ship == null)
+		{
+			return;
+		}
+		if (!Data && ship.CurrentFlyer != From && From != QSBPlayerManager.HostPlayerId)
+		{
+			return;
+		}
+		if (Data && ship.CurrentFlyer is not (0 or uint.MaxValue) && ship.CurrentFlyer != From && From != QSBPlayerManager.HostPlayerId)
+		{
+			return;
+		}
 		SetCurrentFlyer(From, Data);
-		var shipCockpitController = ShipManager.Instance.CockpitController;
+		var shipCockpitController = ship.CockpitController;
 
 		if (shipCockpitController == null)
 		{
@@ -50,7 +91,10 @@ public class FlyShipMessage : QSBMessage<bool>
 		}
 		else
 		{
-			QSBPlayerManager.GetPlayer(From)?.AudioController?.PlayOneShot(AudioType.ShipCockpitUnbuckle);
+			if (From != QSBPlayerManager.HostPlayerId || QSBPlayerManager.LocalPlayerId == From)
+			{
+				QSBPlayerManager.GetPlayer(From)?.AudioController?.PlayOneShot(AudioType.ShipCockpitUnbuckle);
+			}
 			shipCockpitController._interactVolume?.EnableInteraction();
 		}
 	}

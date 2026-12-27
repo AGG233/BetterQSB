@@ -27,7 +27,7 @@ public class MenuManager : MonoBehaviour, IAddComponentOnStart
 
 	private PopupMenu OneButtonInfoPopup;
 	private PopupMenu TwoButtonInfoPopup;
-	private bool _addedPauseLock;
+	private int _pauseLockCount;
 
 	// Pause menu only
 	private GameObject QuitButton;
@@ -171,7 +171,7 @@ public class MenuManager : MonoBehaviour, IAddComponentOnStart
 		if (pauseCommandListener != null)
 		{
 			pauseCommandListener.AddPauseCommandLock();
-			_addedPauseLock = true;
+			_pauseLockCount++;
 		}
 
 		OneButtonInfoPopup.EnableMenu(true);
@@ -188,7 +188,7 @@ public class MenuManager : MonoBehaviour, IAddComponentOnStart
 		if (pauseCommandListener != null)
 		{
 			pauseCommandListener.AddPauseCommandLock();
-			_addedPauseLock = true;
+			_pauseLockCount++;
 		}
 
 		TwoButtonInfoPopup.EnableMenu(true);
@@ -197,10 +197,10 @@ public class MenuManager : MonoBehaviour, IAddComponentOnStart
 	private void OnCloseInfoPopup(bool confirm)
 	{
 		var pauseCommandListener = Locator.GetPauseCommandListener();
-		if (pauseCommandListener != null && _addedPauseLock)
+		if (pauseCommandListener != null && _pauseLockCount > 0)
 		{
 			pauseCommandListener.RemovePauseCommandLock();
-			_addedPauseLock = false;
+			_pauseLockCount--;
 		}
 
 		OWTime.Unpause(OWTime.PauseType.Menu);
@@ -252,24 +252,7 @@ public class MenuManager : MonoBehaviour, IAddComponentOnStart
 			QSBLocalization.Current.Cancel);
 		ExistingNewCopyPopup.OnPopupConfirm1 += () => Host(false);
 		ExistingNewCopyPopup.OnPopupConfirm2 += () => Host(true);
-		ExistingNewCopyPopup.OnPopupConfirm3 += () =>
-		{
-			DebugLog.DebugWrite("Replacing multiplayer save with singleplayer save");
-			QSBCore.IsInMultiplayer = true;
-
-			if (QSBCore.IsStandalone)
-			{
-				var currentProfile = QSBStandaloneProfileManager.SharedInstance.currentProfile;
-				QSBStandaloneProfileManager.SharedInstance.SaveGame(currentProfile.gameSave, null, null, null);
-			}
-			else
-			{
-				var gameSave = QSBMSStoreProfileManager.SharedInstance.currentProfileGameSave;
-				QSBMSStoreProfileManager.SharedInstance.SaveGame(gameSave, null, null, null);
-			}
-
-			Host(false);
-		};
+		ExistingNewCopyPopup.OnPopupConfirm3 += CopyAndHost;
 
 		NewCopyPopup = QSBCore.Helper.MenuHelper.PopupMenuManager.CreateThreeChoicePopup(
 			QSBLocalization.Current.HostNewOrCopy,
@@ -277,24 +260,7 @@ public class MenuManager : MonoBehaviour, IAddComponentOnStart
 			QSBLocalization.Current.CopySave,
 			QSBLocalization.Current.Cancel);
 		NewCopyPopup.OnPopupConfirm1 += () => Host(true);
-		NewCopyPopup.OnPopupConfirm2 += () =>
-		{
-			DebugLog.DebugWrite("Replacing multiplayer save with singleplayer save");
-			QSBCore.IsInMultiplayer = true;
-
-			if (QSBCore.IsStandalone)
-			{
-				var currentProfile = QSBStandaloneProfileManager.SharedInstance.currentProfile;
-				QSBStandaloneProfileManager.SharedInstance.SaveGame(currentProfile.gameSave, null, null, null);
-			}
-			else
-			{
-				var gameSave = QSBMSStoreProfileManager.SharedInstance.currentProfileGameSave;
-				QSBMSStoreProfileManager.SharedInstance.SaveGame(gameSave, null, null, null);
-			}
-
-			Host(false);
-		};
+		NewCopyPopup.OnPopupConfirm2 += CopyAndHost;
 
 		ExistingNewPopup = QSBCore.Helper.MenuHelper.PopupMenuManager.CreateThreeChoicePopup(
 			QSBLocalization.Current.HostExistingOrNew,
@@ -496,6 +462,38 @@ public class MenuManager : MonoBehaviour, IAddComponentOnStart
 		}
 	}
 
+	private bool _copyPending;
+
+	private void CopyAndHost()
+	{
+		if (_copyPending) return;
+		if (QSBCore.IsStandalone)
+		{
+			QSBCore.IsInMultiplayer = true;
+			var manager = QSBStandaloneProfileManager.SharedInstance;
+			var profile = manager.currentProfile;
+			profile.multiplayerGameSave = manager.CloneGameSave(profile.gameSave);
+			manager.SaveGame(profile.multiplayerGameSave, null, null, null);
+			Host(false);
+			return;
+		}
+
+		_copyPending = true;
+		SetButtonActive(HostButton, false);
+		SetButtonActive(ConnectButton, false);
+		var revision = QSBSceneManager.SceneRevision;
+		QSBMSStoreProfileManager.SharedInstance.CopyForHosting(success =>
+		{
+			_copyPending = false;
+			if (this == null || revision != QSBSceneManager.SceneRevision) return;
+			SetButtonActive(HostButton, true);
+			SetButtonActive(ConnectButton, true);
+			if (success) Host(false);
+			else OpenInfoPopup(CompanionSession.Chinese ? "无法复制多人存档，已取消创建房间。" :
+				"Could not copy the save. Hosting cancelled.", "OK");
+		});
+	}
+
 	private void Host(bool newMultiplayerSave)
 	{
 		QSBCore.IsInMultiplayer = true;
@@ -570,6 +568,21 @@ public class MenuManager : MonoBehaviour, IAddComponentOnStart
 
 	private void Connect()
 	{
+		var address = ConnectPopup.GetInputText().Trim();
+		if (address == string.Empty)
+		{
+			address = QSBCore.DefaultServerIP;
+		}
+
+		if (!QSBCore.UseKcpTransport && string.IsNullOrEmpty(QSBCore.DebugSettings.SteamTestIpAddress))
+		{
+			if (ulong.TryParse(address, out var targetSteamId) && targetSteamId == SteamUser.GetSteamID().m_SteamID)
+			{
+				OpenInfoPopup("Cannot connect to your own Steam ID.", QSBLocalization.Current.OK);
+				return;
+			}
+		}
+
 		QSBCore.IsInMultiplayer = true;
 		_intentionalDisconnect = false;
 
@@ -582,12 +595,6 @@ public class MenuManager : MonoBehaviour, IAddComponentOnStart
 		{
 			var manager = QSBMSStoreProfileManager.SharedInstance;
 			PlayerData.Init(manager.currentProfileMultiplayerGameSave, manager.currentProfileGameSettings, manager.currentProfileGraphicsSettings, manager.currentProfileInputJSON);
-		}
-
-		var address = ConnectPopup.GetInputText().Trim();
-		if (address == string.Empty)
-		{
-			address = QSBCore.DefaultServerIP;
 		}
 
 		SetButtonActive(HostButton, false);
@@ -610,9 +617,30 @@ public class MenuManager : MonoBehaviour, IAddComponentOnStart
 		}
 	}
 
+	private static void RestoreSingleplayerProfileData()
+	{
+		if (QSBCore.IsStandalone)
+		{
+			var profile = QSBStandaloneProfileManager.SharedInstance.currentProfile;
+			if (profile != null && profile.gameSave != null)
+			{
+				PlayerData.Init(profile.gameSave, profile.settingsSave, profile.graphicsSettings, profile.inputJSON);
+			}
+		}
+		else
+		{
+			var manager = QSBMSStoreProfileManager.SharedInstance;
+			if (manager.currentProfileGameSave != null)
+			{
+				PlayerData.Init(manager.currentProfileGameSave, manager.currentProfileGameSettings, manager.currentProfileGraphicsSettings, manager.currentProfileInputJSON);
+			}
+		}
+	}
+
 	public void OnKicked(string reason)
 	{
 		QSBCore.IsInMultiplayer = false;
+		RestoreSingleplayerProfileData();
 		_intentionalDisconnect = true;
 
 		PopupClose += _ =>
@@ -629,6 +657,7 @@ public class MenuManager : MonoBehaviour, IAddComponentOnStart
 	private void OnDisconnected(TransportError error, string reason)
 	{
 		QSBCore.IsInMultiplayer = false;
+		RestoreSingleplayerProfileData();
 
 		if (_intentionalDisconnect)
 		{

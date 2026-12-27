@@ -11,6 +11,8 @@ public class MeteorLaunchMessage : QSBWorldObjectMessage<QSBMeteorLauncher, (int
 		launchSpeed
 	)) { }
 
+	public override bool AllowRelay(bool fromHost) => fromHost;
+
 	public override void OnReceiveRemote() => WorldObject.LaunchMeteor(
 		Data.MeteorId.GetWorldObject<QSBMeteor>().AttachedObject,
 		Data.LaunchSpeed

@@ -19,9 +19,13 @@ public class VisibilityRendererVisibilityTrackerPatches : QSBPatch
         var players = QSBPlayerManager.GetPlayersWithCameras(
             excludeInvisible: QuantumManager.IsQuantumVisibilityTracker(__instance));
 
-        __result = players.Any(x => GeometryUtility.TestPlanesAABB(x.Camera.GetFrustumPlanes(), __instance._renderer.bounds))
-                   && (!__instance._checkFrustumOcclusion || players
-                       .Any(x => !__instance.IsOccludedFromPosition(x.Camera.transform.position)));
+        __result = players.Any(x =>
+        {
+            var camera = QuantumManager.GetPlayerCamera(x);
+            return camera != null
+                && GeometryUtility.TestPlanesAABB(camera.GetFrustumPlanes(), __instance._renderer.bounds)
+                && (!__instance._checkFrustumOcclusion || !__instance.IsOccludedFromPosition(camera.transform.position));
+        });
         return false;
     }
 }

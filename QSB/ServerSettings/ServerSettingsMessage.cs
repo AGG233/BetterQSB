@@ -18,6 +18,8 @@ public class ServerSettingsMessage : QSBMessage
 		_extraArtifacts = QSBCore.ExtraArtifacts;
 	}
 
+	public override bool AllowRelay(bool fromHost) => fromHost;
+
 	public override void Serialize(NetworkWriter writer)
 	{
 		base.Serialize(writer);

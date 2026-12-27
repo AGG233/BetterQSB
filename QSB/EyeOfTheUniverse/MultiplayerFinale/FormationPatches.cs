@@ -1,30 +1,20 @@
 using HarmonyLib;
 using QSB.Patches;
 using QSB.TriggerSync.WorldObjects;
-using UnityEngine;
+#pragma warning disable CS0162 // The performance switch is a compile-time constant.
 
 namespace QSB.EyeOfTheUniverse.MultiplayerFinale;
 
-[HarmonyPatch(typeof(CosmicInflationController))]
+// The vanilla conversation (including its final condition changes) runs first.
+[HarmonyPatch(typeof(TravelerEyeController), nameof(TravelerEyeController.OnEndConversation))]
 public sealed class FormationPatches : QSBPatch
 {
 	public override QSBPatchTypes Type => QSBPatchTypes.OnClientConnect;
 
-	[HarmonyPrefix, HarmonyPatch(nameof(CosmicInflationController.FinishFormation))]
-	private static bool Defer(CosmicInflationController __instance)
+	[HarmonyPostfix]
+	private static void Invite(TravelerEyeController __instance)
 	{
-		var current = QSBInflationTrigger.Current;
-		return current == null || current.TriggerOwner != __instance || !current.DeferFormation();
-	}
-
-	[HarmonyPostfix, HarmonyPatch(nameof(CosmicInflationController.UpdateFormation))]
-	private static void HideEarlySphere(CosmicInflationController __instance)
-	{
-		var current = QSBInflationTrigger.Current;
-		if (current != null && current.TriggerOwner == __instance && current.HideSphere)
-		{
-			__instance._possibilitySphereRoot.localScale = Vector3.zero;
-			foreach (var renderer in __instance._smokeStreamRenderers) renderer.SetActivation(false);
-		}
+		if (!QSBInflationTrigger.EnablePlayerPerformance) return;
+		QSBInflationTrigger.Current?.Invite(__instance);
 	}
 }

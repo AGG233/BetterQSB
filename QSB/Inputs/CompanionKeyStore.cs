@@ -30,8 +30,12 @@ internal static class CompanionKeyStore
 			try
 			{
 				var map = helper.Storage.Load<Dictionary<string, string>>(FileName, false);
-				if (ApplyMap(map))
+				if (ApplyMap(map, out var migratedPartially))
 				{
+					if (migratedPartially)
+					{
+						Save();
+					}
 					return;
 				}
 				DebugLog.ToConsole($"Invalid {FileName}; falling back to default shortcuts.", MessageType.Warning);
@@ -49,16 +53,21 @@ internal static class CompanionKeyStore
 			try
 			{
 				var raw = File.ReadAllText(legacyFile).Trim();
-				try { File.Delete(legacyFile); } catch { }
-				if (!string.IsNullOrWhiteSpace(raw) && CompanionKeys.Configure(raw))
+				if (!string.IsNullOrWhiteSpace(raw) && CompanionKeys.ConfigurePartial(raw))
 				{
-					Save();
+					if (Save())
+					{
+						try { File.Delete(legacyFile); } catch { }
+					}
 					return;
 				}
+
+				PreserveMalformedLegacyFile(legacyFile);
 			}
-			catch
+			catch (Exception ex)
 			{
-				// Ignore malformed legacy handoff file and continue fallback checks.
+				DebugLog.ToConsole($"Failed to migrate legacy shortcuts from {Path.GetFileName(legacyFile)}: {ex.Message}", MessageType.Warning);
+				PreserveMalformedLegacyFile(legacyFile);
 			}
 		}
 
@@ -69,7 +78,7 @@ internal static class CompanionKeyStore
 			try
 			{
 				var legacy = legacyConfig.GetSettingsValue<string>("companionBindings");
-				if (!string.IsNullOrWhiteSpace(legacy) && CompanionKeys.Configure(legacy))
+				if (!string.IsNullOrWhiteSpace(legacy) && CompanionKeys.ConfigurePartial(legacy))
 				{
 					Save();
 					return;
@@ -84,12 +93,12 @@ internal static class CompanionKeyStore
 		CompanionKeys.ResetDefaults();
 	}
 
-	public static void Save()
+	public static bool Save()
 	{
 		var helper = QSBCore.Helper;
 		if (helper == null)
 		{
-			return;
+			return false;
 		}
 
 		try
@@ -100,15 +109,42 @@ internal static class CompanionKeyStore
 				map[CompanionKeys.Actions[i].Id] = CompanionKeys.GetAt(i).ToString();
 			}
 			helper.Storage.Save(map, FileName);
+			return true;
 		}
 		catch (Exception ex)
 		{
 			DebugLog.ToConsole($"Failed to save {FileName}: {ex.Message}", MessageType.Warning);
+			return false;
 		}
 	}
 
-	private static bool ApplyMap(Dictionary<string, string> map)
+	private static void PreserveMalformedLegacyFile(string legacyFile)
 	{
+		try
+		{
+			if (!File.Exists(legacyFile))
+			{
+				return;
+			}
+			var backupPath = legacyFile + ".bak";
+			if (File.Exists(backupPath))
+			{
+				File.Delete(backupPath);
+			}
+			File.Move(legacyFile, backupPath);
+			DebugLog.ToConsole(
+				$"Malformed legacy shortcut file preserved as {Path.GetFileName(backupPath)}; using default shortcuts.",
+				MessageType.Warning);
+		}
+		catch
+		{
+			// Leave the legacy file untouched if renaming fails.
+		}
+	}
+
+	private static bool ApplyMap(Dictionary<string, string> map, out bool migratedPartially)
+	{
+		migratedPartially = false;
 		if (map == null || map.Count == 0)
 		{
 			return false;
@@ -123,6 +159,18 @@ internal static class CompanionKeyStore
 				: action.DefaultKey.ToString();
 		}
 
-		return CompanionKeys.Configure(string.Join(",", parts));
+		var csv = string.Join(",", parts);
+		if (CompanionKeys.Configure(csv))
+		{
+			return true;
+		}
+
+		if (CompanionKeys.ConfigurePartial(csv))
+		{
+			migratedPartially = true;
+			return true;
+		}
+
+		return false;
 	}
 }

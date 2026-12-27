@@ -14,6 +14,7 @@ namespace QSB.EchoesOfTheEye.Ghosts.Messages;
 public class FacePlayerMessage : QSBWorldObjectMessage<QSBGhostController, (uint playerId, TurnSpeed turnSpeed)>
 {
 	public FacePlayerMessage(uint playerId, TurnSpeed turnSpeed) : base((playerId, turnSpeed)) { }
+	public override bool AllowRelay(bool fromHost) => fromHost;
 
 	public override void OnReceiveRemote()
 	{

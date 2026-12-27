@@ -99,8 +99,7 @@ public sealed class WhistleTrack : MonoBehaviour
 			cues.Add(new Cue { Start = start * scale, End = i * scale, Key = pitch });
 		}
 		var keys = cues.Select(c => c.Key % 12).Distinct().OrderBy(n => n).ToArray();
-		// Keep distinct pitches separate, including accidentals. The last
-		// two possible pitch classes use minus and equals.
+		// Keep distinct pitches separate, including accidentals.
 		for (var i = 0; i < cues.Count; i++)
 		{
 			var cue = cues[i];
@@ -108,15 +107,5 @@ public sealed class WhistleTrack : MonoBehaviour
 			cues[i] = cue;
 		}
 		return cues;
-	}
-
-	internal int Boundary(int part, int count)
-	{
-		if (part <= 0) return 0;
-		if (part >= count) return Notes.Count;
-		var center = Notes.Count * part / count;
-		var spread = Notes.Count / (count * 3);
-		return Enumerable.Range(center - spread, 2 * spread + 1)
-			.OrderByDescending(i => Notes[i].Start - Notes[i - 1].End).First();
 	}
 }

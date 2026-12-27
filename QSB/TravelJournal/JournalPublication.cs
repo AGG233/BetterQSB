@@ -20,11 +20,15 @@ internal sealed class JournalPublication
 		else _selected.Remove(note.Id);
 	}
 
-	internal JournalEntry Export(JournalEntry note, uint author)
+	internal JournalEntry Export(JournalEntry note, uint author, string authorGuid = null)
 	{
 		if (!Includes(note) || author == 0) return null;
 		var copy = note.Clone();
 		copy.AuthorId = author;
+		if (!string.IsNullOrEmpty(authorGuid))
+		{
+			copy.AuthorGuid = authorGuid;
+		}
 		copy.Visibility = JournalVisibility.Public;
 		copy.LocalOwner = false;
 		return copy;

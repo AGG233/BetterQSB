@@ -5,6 +5,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using UnityEngine;
+using UnityEngine.EventSystems;
 using UnityEngine.InputSystem;
 using UnityEngine.UI;
 
@@ -13,8 +14,13 @@ namespace QSB.TravelJournal;
 public partial class TravelJournalManager
 {
 	private string _memorialSavedPath = "";
+	private bool _memorialSaveFailed;
 	private string _memorialKey;
 	private string _memorialJourney;
+	private bool _wasComposing;
+	private bool _editorFocused;
+	private bool _editorReady;
+	private GameObject _editorPreviousSelection;
 
 	// Credits hint pill
 	private GameObject _creditsHintCanvas;
@@ -83,6 +89,8 @@ public partial class TravelJournalManager
 		public OWUIButtonRefs Button;
 		public Text TitleText;
 		public Text MetaText;
+		public string BoundId;
+		public string RenderKey;
 	}
 
 	private sealed class MemorialCardUI
@@ -93,9 +101,37 @@ public partial class TravelJournalManager
 		public Text BodyText;
 	}
 
+	private void TickJournalEscape()
+	{
+		if (!IsOpen)
+		{
+			_wasComposing = false;
+			return;
+		}
+
+		var composingNow = !string.IsNullOrEmpty(Input.compositionString);
+		if (Keyboard.current != null && Keyboard.current[Key.Escape].wasPressedThisFrame)
+		{
+			if (IsTextInputFocused())
+			{
+				if (!composingNow && !_wasComposing)
+				{
+					CommitDirtyText();
+					ClearTextFocus();
+				}
+			}
+			else
+			{
+				CloseJournalInternal();
+			}
+		}
+
+		_wasComposing = IsOpen && IsTextInputFocused() && composingNow;
+	}
+
 	private void TickJournalUI()
 	{
-		var showCreditsHint = !_memorialShowing && !IsOpen
+		var showCreditsHint = !HUD.FinaleHud.Suppressed && !_memorialShowing && !IsOpen
 			&& LoadManager.GetCurrentScene() == OWScene.Credits_Final
 			&& Companion.CompanionSession.Enabled && _sessionBound;
 
@@ -105,6 +141,7 @@ public partial class TravelJournalManager
 		{
 			HideEditorUI();
 			RefreshMemorialUI();
+			TickMemorialInput();
 			return;
 		}
 
@@ -112,20 +149,12 @@ public partial class TravelJournalManager
 
 		if (IsOpen)
 		{
-			if (Keyboard.current != null && Keyboard.current[Key.Escape].wasPressedThisFrame)
+			if (IsTextInputFocused() && !string.IsNullOrEmpty(Input.compositionString))
 			{
-				if (IsTextInputFocused())
-				{
-					if (string.IsNullOrEmpty(Input.compositionString))
-					{
-						ClearTextFocus();
-					}
-					return;
-				}
-				CloseJournalInternal();
-				return;
+				_wasComposing = true;
 			}
 			RefreshEditorUI(forceScrollReset: false);
+			TickEditorInput();
 		}
 		else
 		{
@@ -134,6 +163,9 @@ public partial class TravelJournalManager
 	}
 
 	private bool IsTextInputFocused() => _noteInputField != null && _noteInputField.isFocused;
+	internal static bool IsTextFocused => Instance != null && IsOpen && Instance.IsTextInputFocused();
+	private Selectable _lastValidEditorSelection;
+	private GameObject _lastMemorialSelection;
 
 	private void ClearTextFocus()
 	{
@@ -161,6 +193,15 @@ public partial class TravelJournalManager
 
 	private void HideEditorUI()
 	{
+		if (_editorFocused)
+		{
+			var events = EventSystem.current;
+			if (events != null && events.currentSelectedGameObject != null && _editorCanvas != null
+				&& events.currentSelectedGameObject.transform.IsChildOf(_editorCanvas.transform))
+				events.SetSelectedGameObject(_editorPreviousSelection != null ? _editorPreviousSelection : null);
+			_editorFocused = _editorReady = false;
+			_editorPreviousSelection = null;
+		}
 		if (_editorCanvas != null)
 		{
 			_editorCanvas.SetActive(false);
@@ -170,6 +211,15 @@ public partial class TravelJournalManager
 
 	private void HideMemorialUI()
 	{
+		if (_memorialFocused)
+		{
+			var events = UnityEngine.EventSystems.EventSystem.current;
+			if (events != null && events.currentSelectedGameObject != null && _memorialCanvas != null
+				&& events.currentSelectedGameObject.transform.IsChildOf(_memorialCanvas.transform))
+				events.SetSelectedGameObject(_previousSelection != null ? _previousSelection : null);
+			_memorialFocused = _memorialReady = false;
+			_previousSelection = null;
+		}
 		if (_memorialCanvas != null)
 		{
 			_memorialCanvas.SetActive(false);
@@ -197,6 +247,14 @@ public partial class TravelJournalManager
 		_listRows.Clear();
 		_memorialCards.Clear();
 		_boundEntryId = null;
+		_editorFocused = false;
+		_editorReady = false;
+		_editorPreviousSelection = null;
+		_lastValidEditorSelection = null;
+		_memorialFocused = false;
+		_memorialReady = false;
+		_previousSelection = null;
+		_lastMemorialSelection = null;
 	}
 
 	private void UpdateCreditsHintUI(bool visible)
@@ -251,6 +309,18 @@ public partial class TravelJournalManager
 		OWUIFactory.RefreshTextFont(_creditsHintText);
 	}
 
+	private static bool IsWideChar(char c)
+	{
+		return (c >= 0x1100 && c <= 0x115F)
+			|| (c >= 0x2E80 && c <= 0x9FFF)
+			|| (c >= 0xAC00 && c <= 0xD7A3)
+			|| (c >= 0xF900 && c <= 0xFAFF)
+			|| (c >= 0xFE10 && c <= 0xFE19)
+			|| (c >= 0xFE30 && c <= 0xFE6F)
+			|| (c >= 0xFF00 && c <= 0xFF60)
+			|| (c >= 0xFFE0 && c <= 0xFFE6);
+	}
+
 	private static string Snippet(JournalEntry entry)
 	{
 		var text = (entry.Text ?? "").Replace("\r", "").Trim();
@@ -263,16 +333,21 @@ public partial class TravelJournalManager
 		{
 			line = text;
 		}
-		const int maxDisplayWidth = 26;
+		const int maxDisplayWidth = 22;
 		var width = 0;
-		for (var i = 0; i < line.Length; i++)
+		for (var i = 0; i < line.Length; )
 		{
-			var charWidth = line[i] >= 0x1100 ? 2 : 1;
+			var isSurrogatePair = char.IsHighSurrogate(line[i])
+				&& i + 1 < line.Length
+				&& char.IsLowSurrogate(line[i + 1]);
+			var step = isSurrogatePair ? 2 : 1;
+			var charWidth = isSurrogatePair || IsWideChar(line[i]) ? 2 : 1;
 			if (width + charWidth > maxDisplayWidth)
 			{
 				return line.Substring(0, i) + "…";
 			}
 			width += charWidth;
+			i += step;
 		}
 		return line;
 	}
@@ -301,6 +376,13 @@ public partial class TravelJournalManager
 		if (_fallbackEventSystem == null)
 		{
 			_fallbackEventSystem = OWUIFactory.EnsureFallbackEventSystemIfMissing();
+		}
+		if (!_editorFocused)
+		{
+			var events = EventSystem.current;
+			_editorFocused = true;
+			_editorReady = false;
+			_editorPreviousSelection = events != null ? events.currentSelectedGameObject : null;
 		}
 		_editorCanvas.SetActive(true);
 		if (forceScrollReset)
@@ -357,6 +439,301 @@ public partial class TravelJournalManager
 		_escFooterBadge.SetKey(Key.Escape);
 		_escFooterText.text = TravelJournalText.L("Close   ·   Also available while spectating", "关闭   ·   观战时也可编辑");
 		OWUIFactory.RefreshTextFont(_escFooterText);
+		EnsureEditorSelection();
+	}
+
+	private static bool IsNativeMenuInput(EventSystem events)
+	{
+		if (events == null || !events.sendNavigationEvents)
+		{
+			return false;
+		}
+		if (events.currentInputModule is UnityEngine.InputSystem.UI.InputSystemUIInputModule fallbackModule
+			&& fallbackModule.isActiveAndEnabled)
+		{
+			return true;
+		}
+		return events.currentInputModule is OWMenuInputModule module
+			&& module.isActiveAndEnabled
+			&& OWInput.IsInputMode(InputMode.Menu | InputMode.KeyboardInput);
+	}
+
+	private bool IsValidEditorSelection(GameObject selected)
+	{
+		if (selected == null || _editorCanvas == null || !_editorCanvas.activeInHierarchy)
+		{
+			return false;
+		}
+		if (!selected.activeInHierarchy || !selected.transform.IsChildOf(_editorCanvas.transform))
+		{
+			return false;
+		}
+		var selectable = selected.GetComponent<Selectable>();
+		return selectable != null && (selectable is Button || selectable is InputField) && selectable.IsInteractable();
+	}
+
+	private void AddEditorControl(List<Selectable> controls, Selectable control)
+	{
+		if (control == null || !control.gameObject.activeInHierarchy || !control.IsInteractable())
+		{
+			return;
+		}
+		if (control.navigation.mode == Navigation.Mode.None || controls.Contains(control))
+		{
+			return;
+		}
+		controls.Add(control);
+	}
+
+	private void CollectEditorControls(List<Selectable> controls)
+	{
+		AddEditorControl(controls, _newNoteBtn?.Button);
+		AddEditorControl(controls, _closeEditorBtn?.Button);
+		if (_creditsBar != null && _creditsBar.activeInHierarchy)
+		{
+			AddEditorControl(controls, _publishAllBtn?.Button);
+			AddEditorControl(controls, _publishNoneBtn?.Button);
+		}
+		for (var i = 0; i < _listRows.Count; i++)
+		{
+			AddEditorControl(controls, _listRows[i]?.Button?.Button);
+		}
+		AddEditorControl(controls, _inMemorialBtn?.Button);
+		AddEditorControl(controls, _companionsVisBtn?.Button);
+		AddEditorControl(controls, _privateVisBtn?.Button);
+		AddEditorControl(controls, _noteInputField);
+		AddEditorControl(controls, _deleteBtn?.Button);
+	}
+
+	private Selectable FindFirstEditorControl()
+	{
+		var controls = new List<Selectable>();
+		CollectEditorControls(controls);
+		return controls.Count > 0 ? controls[0] : null;
+	}
+
+	private void SelectEditorControl(Selectable target, bool immediate = false)
+	{
+		if (target == null || !target.gameObject.activeInHierarchy)
+		{
+			return;
+		}
+		var events = EventSystem.current;
+		if (events == null)
+		{
+			return;
+		}
+		if (!immediate)
+		{
+			// Same selection path as OWUIFactory.SelectFirst, but queued on the active
+			// module so a fallback EventSystem cannot stall behind another module.
+			var module = events.currentInputModule as OWMenuInputModule;
+			if (module != null && module.isActiveAndEnabled)
+			{
+				module.SelectOnNextUpdate(target);
+				return;
+			}
+		}
+		events.SetSelectedGameObject(target.gameObject);
+	}
+
+	private bool IsEditorScrollbar(GameObject go)
+	{
+		if (go == null) return false;
+		var sb = go.GetComponent<Scrollbar>();
+		if (sb == null) return false;
+		return sb == _listScrollView?.ScrollRect?.verticalScrollbar
+			|| sb == _editorScrollView?.ScrollRect?.verticalScrollbar;
+	}
+
+	private void EnsureEditorSelection(bool forceFromScrollbar = false)
+	{
+		if (_editorCanvas == null || !_editorCanvas.activeInHierarchy)
+		{
+			return;
+		}
+		var events = EventSystem.current;
+		if (events == null)
+		{
+			return;
+		}
+		var selected = events.currentSelectedGameObject;
+		if (IsValidEditorSelection(selected))
+		{
+			_lastValidEditorSelection = selected.GetComponent<Selectable>();
+			return;
+		}
+		if (!forceFromScrollbar && IsEditorScrollbar(selected))
+		{
+			// Don't hijack focus to New Note while the user clicks/drags a scrollbar.
+			return;
+		}
+		var target = (_lastValidEditorSelection != null
+			&& IsValidEditorSelection(_lastValidEditorSelection.gameObject)
+			&& _lastValidEditorSelection.navigation.mode != Navigation.Mode.None)
+			? _lastValidEditorSelection
+			: FindFirstEditorControl();
+		if (target != null)
+		{
+			SelectEditorControl(target);
+		}
+	}
+
+	private static MoveDirection ReadEditorMoveDirection(Keyboard kb, Gamepad pad)
+	{
+		if (kb != null)
+		{
+			if (kb.upArrowKey.wasPressedThisFrame) return MoveDirection.Up;
+			if (kb.downArrowKey.wasPressedThisFrame) return MoveDirection.Down;
+			if (kb.leftArrowKey.wasPressedThisFrame) return MoveDirection.Left;
+			if (kb.rightArrowKey.wasPressedThisFrame) return MoveDirection.Right;
+		}
+		if (pad != null)
+		{
+			if (pad.dpad.up.wasPressedThisFrame || pad.leftStick.up.wasPressedThisFrame) return MoveDirection.Up;
+			if (pad.dpad.down.wasPressedThisFrame || pad.leftStick.down.wasPressedThisFrame) return MoveDirection.Down;
+			if (pad.dpad.left.wasPressedThisFrame || pad.leftStick.left.wasPressedThisFrame) return MoveDirection.Left;
+			if (pad.dpad.right.wasPressedThisFrame || pad.leftStick.right.wasPressedThisFrame) return MoveDirection.Right;
+		}
+		return MoveDirection.None;
+	}
+
+	private static void DispatchEditorMove(EventSystem events, GameObject selected, MoveDirection direction)
+	{
+		if (events == null || selected == null)
+		{
+			return;
+		}
+		var data = new AxisEventData(events)
+		{
+			moveDir = direction,
+			moveVector = direction switch
+			{
+				MoveDirection.Up => Vector2.up,
+				MoveDirection.Down => Vector2.down,
+				MoveDirection.Left => Vector2.left,
+				MoveDirection.Right => Vector2.right,
+				_ => Vector2.zero
+			}
+		};
+		ExecuteEvents.Execute(selected, data, ExecuteEvents.moveHandler);
+	}
+
+	private void MoveEditorTab(int direction)
+	{
+		var events = EventSystem.current;
+		if (events == null)
+		{
+			return;
+		}
+		var controls = new List<Selectable>();
+		CollectEditorControls(controls);
+		if (controls.Count == 0)
+		{
+			return;
+		}
+		var current = events.currentSelectedGameObject;
+		var index = controls.FindIndex(c => c.gameObject == current);
+		if (index < 0)
+		{
+			index = direction > 0 ? controls.Count - 1 : 0;
+		}
+		var next = (index + direction + controls.Count) % controls.Count;
+		SelectEditorControl(controls[next], immediate: true);
+	}
+
+	private void TickEditorInput()
+	{
+		if (_editorCanvas == null || !_editorCanvas.activeInHierarchy)
+		{
+			return;
+		}
+		var events = EventSystem.current;
+		if (events == null)
+		{
+			return;
+		}
+		if (!Application.isFocused)
+		{
+			_editorReady = false;
+			return;
+		}
+		var selected = events.currentSelectedGameObject;
+		var kb = Keyboard.current;
+		var pad = Gamepad.current;
+		var navOrConfirmPressed = ReadEditorMoveDirection(kb, pad) != MoveDirection.None
+			|| kb?.tabKey.wasPressedThisFrame == true
+			|| kb?.enterKey.wasPressedThisFrame == true
+			|| kb?.numpadEnterKey.wasPressedThisFrame == true
+			|| pad?.buttonSouth.wasPressedThisFrame == true;
+		if (IsEditorScrollbar(selected))
+		{
+			if (navOrConfirmPressed)
+			{
+				EnsureEditorSelection(forceFromScrollbar: true);
+			}
+			return;
+		}
+		if (!IsValidEditorSelection(selected))
+		{
+			EnsureEditorSelection();
+			_editorReady = false;
+			return;
+		}
+		if (!_editorReady)
+		{
+			_editorReady = true;
+			return; // Don't consume the key that opened the journal.
+		}
+
+		if (IsTextInputFocused())
+		{
+			if (pad?.buttonEast.wasPressedThisFrame == true)
+			{
+				CommitDirtyText();
+				ClearTextFocus();
+			}
+			return;
+		}
+		if (pad?.buttonEast.wasPressedThisFrame == true)
+		{
+			CloseJournalInternal();
+			return;
+		}
+
+		var nativeMenu = IsNativeMenuInput(events);
+		var direction = ReadEditorMoveDirection(kb, pad);
+		if (direction != MoveDirection.None)
+		{
+			if (!nativeMenu)
+			{
+				DispatchEditorMove(events, selected, direction);
+			}
+			return;
+		}
+		if (kb?.tabKey.wasPressedThisFrame == true)
+		{
+			var backward = kb.leftShiftKey.isPressed || kb.rightShiftKey.isPressed;
+			MoveEditorTab(backward ? -1 : 1);
+			return;
+		}
+
+		var keyboardConfirm = kb != null && (kb.enterKey.wasPressedThisFrame || kb.numpadEnterKey.wasPressedThisFrame);
+		var gamepadConfirm = pad?.buttonSouth.wasPressedThisFrame == true;
+		if (selected.GetComponent<Selectable>() is InputField)
+		{
+			// OWMenuInputModule only submits input fields with Enter; InputSystemUIInputModule handles gamepad A itself.
+			var usingFallbackModule = events.currentInputModule is UnityEngine.InputSystem.UI.InputSystemUIInputModule fb && fb.isActiveAndEnabled;
+			if ((!usingFallbackModule && gamepadConfirm) || (!nativeMenu && keyboardConfirm))
+			{
+				ExecuteEvents.Execute(selected, new BaseEventData(events), ExecuteEvents.submitHandler);
+			}
+			return;
+		}
+		if (!nativeMenu && (keyboardConfirm || gamepadConfirm))
+		{
+			ExecuteEvents.Execute(selected, new BaseEventData(events), ExecuteEvents.submitHandler);
+		}
 	}
 
 	private void RefreshEntryListUI()
@@ -390,28 +767,40 @@ public partial class TravelJournalManager
 			row.Button.Rect.gameObject.SetActive(true);
 			row.Button.Visual.SetActiveState(selected);
 
-			row.TitleText.text = Snippet(entry);
-			row.TitleText.color = selected
-				? OWUITheme.WarmGold
-				: (entry.LocalOwner ? OWUITheme.SoftWhite : OWUITheme.SignalCyan);
-			OWUIFactory.RefreshTextFont(row.TitleText);
-
-			row.MetaText.text = $"{TravelJournalText.AuthorLabel(entry)} · {TravelJournalText.LoopLabel(entry.LoopCount)} · {TravelJournalText.TagLabel(entry.Visibility)}";
-			row.MetaText.color = selected ? OWUITheme.SoftWhite : OWUITheme.MutedText;
-			OWUIFactory.RefreshTextFont(row.MetaText);
-
-			var capturedId = entry.Id;
-			row.Button.Button.onClick.RemoveAllListeners();
-			row.Button.Button.onClick.AddListener(() =>
+			var title = Snippet(entry);
+			var meta = $"{TravelJournalText.AuthorLabel(entry)} · {TravelJournalText.LoopLabel(entry.LoopCount)} · {TravelJournalText.TagLabel(entry.Visibility)}";
+			var lang = Companion.CompanionSession.Chinese ? "zh" : "en";
+			var renderKey = $"{entry.Id}|{selected}|{entry.LocalOwner}|{lang}|{title}|{meta}";
+			if (row.RenderKey != renderKey)
 			{
-				CommitDirtyText();
-				_selectedId = capturedId;
-				_deleteConfirmId = null;
-				_deleteConfirmAt = 0f;
-				ClearTextFocus();
-				ResetEditorScroll();
-				RefreshEditorUI(forceScrollReset: false);
-			});
+				row.RenderKey = renderKey;
+				row.TitleText.text = title;
+				row.TitleText.color = selected
+					? OWUITheme.WarmGold
+					: (entry.LocalOwner ? OWUITheme.SoftWhite : OWUITheme.SignalCyan);
+				OWUIFactory.RefreshTextFont(row.TitleText);
+
+				row.MetaText.text = meta;
+				row.MetaText.color = selected ? OWUITheme.SoftWhite : OWUITheme.MutedText;
+				OWUIFactory.RefreshTextFont(row.MetaText);
+			}
+
+			if (row.BoundId != entry.Id)
+			{
+				var capturedId = entry.Id;
+				row.BoundId = capturedId;
+				row.Button.Button.onClick.RemoveAllListeners();
+				row.Button.Button.onClick.AddListener(() =>
+				{
+					CommitDirtyText();
+					_selectedId = capturedId;
+					_deleteConfirmId = null;
+					_deleteConfirmAt = 0f;
+					ClearTextFocus();
+					ResetEditorScroll();
+					RefreshEditorUI(forceScrollReset: false);
+				});
+			}
 		}
 	}
 
@@ -562,6 +951,7 @@ public partial class TravelJournalManager
 
 		var col = OWUIFactory.CreateRect("TextColumn", btn.Rect);
 		OWUIFactory.Stretch(col);
+		col.gameObject.AddComponent<RectMask2D>();
 		var vlg = col.gameObject.AddComponent<VerticalLayoutGroup>();
 		vlg.padding = new RectOffset(16, 12, 10, 10);
 		vlg.spacing = 4f;
@@ -572,7 +962,7 @@ public partial class TravelJournalManager
 		vlg.childForceExpandHeight = false;
 
 		var title = OWUIFactory.CreateText(col, "Snippet", "", 19, OWUITheme.SoftWhite, TextAnchor.UpperLeft, FontStyle.Bold);
-		title.horizontalOverflow = HorizontalWrapMode.Wrap;
+		title.horizontalOverflow = HorizontalWrapMode.Overflow;
 		title.verticalOverflow = VerticalWrapMode.Truncate;
 		title.gameObject.AddComponent<LayoutElement>().preferredHeight = 28f;
 
@@ -643,7 +1033,7 @@ public partial class TravelJournalManager
 		}, 19, playToggleSound: true);
 		_newNoteBtn.Rect.gameObject.AddComponent<LayoutElement>().preferredWidth = 175f;
 
-		_closeEditorBtn = OWUIFactory.CreateButton(header, "CloseEditor", "", CloseJournalInternal, 19, secondary: true);
+		_closeEditorBtn = OWUIFactory.CreateButton(header, "CloseEditor", "", () => CloseJournalInternal(), 19, secondary: true);
 		_closeEditorBtn.Rect.gameObject.AddComponent<LayoutElement>().preferredWidth = 120f;
 
 		_editorSummaryText = OWUIFactory.CreateText(panel, "Summary", "", 16, OWUITheme.MutedText);
@@ -709,6 +1099,7 @@ public partial class TravelJournalManager
 
 		_listScrollView = OWUIFactory.CreateScrollView(leftBox, "EntryListScroll", 8f);
 		_listScrollView.ScrollRect.gameObject.AddComponent<LayoutElement>().flexibleHeight = 1f;
+		_listScrollView.ScrollRect.gameObject.AddComponent<ScrollRectAutoScroller>();
 
 		// Right detail container
 		var rightBox = OWUIFactory.CreateFramedPanel(split, "DetailPane", OWUITheme.PanelSecondaryBackground, OWUITheme.BorderSubtle, false, out _, out _);
@@ -786,6 +1177,7 @@ public partial class TravelJournalManager
 		_editorScrollView.ScrollRect.gameObject.AddComponent<LayoutElement>().flexibleHeight = 1f;
 
 		_noteInputField = OWUIFactory.CreateInputField(_editorScrollView.Content, "NoteInput", "", JournalLimits.MaxTextLength, 20, multiline: true);
+		_noteInputField.shouldActivateOnSelect = false;
 		_noteInputLayout = _noteInputField.gameObject.AddComponent<LayoutElement>();
 		_noteInputLayout.minHeight = 320f;
 		_noteInputLayout.preferredHeight = 320f;
@@ -807,6 +1199,8 @@ public partial class TravelJournalManager
 		});
 
 		_readonlyBodyText = OWUIFactory.CreateText(_editorScrollView.Content, "ReadonlyBody", "", 20, OWUITheme.SoftWhite, TextAnchor.UpperLeft, FontStyle.Normal, wrap: true);
+		DisableScrollbarNavigation(_listScrollView);
+		DisableScrollbarNavigation(_editorScrollView);
 
 		// Detail footer
 		var detailFooter = CreateSimpleRow(_detailContentRoot.transform, 38f, 12f);
@@ -842,9 +1236,103 @@ public partial class TravelJournalManager
 		_editorCanvas.SetActive(false);
 	}
 
+	private static void DisableScrollbarNavigation(OWUIScrollViewRefs scrollView)
+	{
+		var scrollbar = scrollView?.ScrollRect?.verticalScrollbar;
+		if (scrollbar == null)
+		{
+			return;
+		}
+		var navigation = scrollbar.navigation;
+		navigation.mode = Navigation.Mode.None;
+		scrollbar.navigation = navigation;
+	}
+
 	#endregion
 
 	#region Travel Memorial UI
+
+	private bool _memorialReady;
+	private GameObject _previousSelection;
+	private bool _memorialFocused;
+
+	private void TickMemorialInput()
+	{
+		var events = UnityEngine.EventSystems.EventSystem.current;
+		var next = _continueMemorialBtn.Button;
+		var save = _saveMemorialBtn.Button;
+		if (!_memorialFocused)
+		{
+			_previousSelection = events?.currentSelectedGameObject;
+			_memorialFocused = true;
+		}
+		if (!next.interactable || !Application.isFocused)
+		{
+			_memorialReady = false;
+			return;
+		}
+		var selected = events?.currentSelectedGameObject;
+		var kb = Keyboard.current;
+		var pad = Gamepad.current;
+		var pointerDown = UnityEngine.InputSystem.Mouse.current?.leftButton.isPressed == true;
+		var onMemorialScrollbar = selected != null
+			&& selected.GetComponent<Scrollbar>() == _memorialScrollView?.ScrollRect?.verticalScrollbar;
+		if (selected == next.gameObject || selected == save.gameObject)
+		{
+			_lastMemorialSelection = selected;
+		}
+		else if (!onMemorialScrollbar || !pointerDown)
+		{
+			var target = (_lastMemorialSelection == save.gameObject && save.interactable)
+				? save.gameObject
+				: next.gameObject;
+			if (events != null)
+			{
+				var targetSelectable = target.GetComponent<Selectable>();
+				if (events.currentInputModule is OWMenuInputModule mod && mod.isActiveAndEnabled && targetSelectable != null)
+				{
+					mod.SelectOnNextUpdate(targetSelectable);
+				}
+				else
+				{
+					events.SetSelectedGameObject(target);
+				}
+			}
+			selected = target;
+		}
+		if (!_memorialReady)
+		{
+			_memorialReady = true;
+			return; // Don't consume the key that closed the credits.
+		}
+
+		var scroll = (pad?.rightStick.y.ReadValue() ?? 0f)
+			+ (kb?.pageUpKey.isPressed == true ? 1 : 0) - (kb?.pageDownKey.isPressed == true ? 1 : 0);
+		if (scroll != 0 && _memorialScrollView?.ScrollRect != null)
+		{
+			var view = _memorialScrollView.ScrollRect;
+			view.verticalNormalizedPosition = Mathf.Clamp01(view.verticalNormalizedPosition + scroll * Time.unscaledDeltaTime);
+		}
+		if (kb?.escapeKey.wasPressedThisFrame == true || pad?.buttonEast.wasPressedThisFrame == true)
+		{
+			ContinueFromMemorial();
+			return;
+		}
+		// Post-credits can run without the game's menu input module.
+		var nativeMenu = IsNativeMenuInput(events);
+		if (kb?.tabKey.wasPressedThisFrame == true || (!nativeMenu &&
+			(kb?.leftArrowKey.wasPressedThisFrame == true || kb?.rightArrowKey.wasPressedThisFrame == true
+			|| pad?.dpad.left.wasPressedThisFrame == true || pad?.dpad.right.wasPressedThisFrame == true
+			|| pad?.leftStick.left.wasPressedThisFrame == true || pad?.leftStick.right.wasPressedThisFrame == true)))
+		{
+			events?.SetSelectedGameObject(save.interactable && selected != save.gameObject ? save.gameObject : next.gameObject);
+		}
+		else if (!nativeMenu && (kb?.enterKey.wasPressedThisFrame == true || kb?.numpadEnterKey.wasPressedThisFrame == true
+			|| pad?.buttonSouth.wasPressedThisFrame == true))
+		{
+			(selected == save.gameObject && save.interactable ? save : next).onClick.Invoke();
+		}
+	}
 
 	private void RefreshMemorialUI()
 	{
@@ -876,7 +1364,9 @@ public partial class TravelJournalManager
 			OWUIFactory.RefreshTextFont(_memorialWaitingText);
 		}
 
-		while (_memorialCards.Count < entries.Count)
+		var concert = TriggerSync.WorldObjects.QSBInflationTrigger.Memorial;
+		var showConcert = !string.IsNullOrEmpty(concert) && entries.Count > 0;
+		while (_memorialCards.Count < entries.Count + (showConcert ? 1 : 0))
 		{
 			_memorialCards.Add(CreateMemorialCard());
 		}
@@ -884,6 +1374,18 @@ public partial class TravelJournalManager
 		for (var i = 0; i < _memorialCards.Count; i++)
 		{
 			var card = _memorialCards[i];
+			if (showConcert && i == entries.Count)
+			{
+				card.Root.SetActive(true);
+				card.HeaderText.text = TravelJournalText.L("One Last Ensemble", "最后一次合奏");
+				card.HeaderText.color = OWUITheme.WarmGold;
+				OWUIFactory.RefreshTextFont(card.HeaderText);
+				card.MetaText.text = TravelJournalText.L("Together at the end of the universe", "我们曾在宇宙的尽头，一起演奏。");
+				OWUIFactory.RefreshTextFont(card.MetaText);
+				card.BodyText.text = concert;
+				OWUIFactory.RefreshTextFont(card.BodyText);
+				continue;
+			}
 			if (i >= entries.Count)
 			{
 				card.Root.SetActive(false);
@@ -893,8 +1395,10 @@ public partial class TravelJournalManager
 			var entry = entries[i];
 			card.Root.SetActive(true);
 
+			var isLocalAuthor = entry.LocalOwner
+				|| (entry.AuthorId != 0 && entry.AuthorId == Companion.CompanionSession.LocalId);
 			card.HeaderText.text = $"{TravelJournalText.AuthorLabel(entry)}   ·   #{i + 1}";
-			card.HeaderText.color = entry.LocalOwner ? OWUITheme.WarmGold : OWUITheme.SignalCyan;
+			card.HeaderText.color = isLocalAuthor ? OWUITheme.WarmGold : OWUITheme.SignalCyan;
 			OWUIFactory.RefreshTextFont(card.HeaderText);
 
 			card.MetaText.text = TravelJournalText.MetaLine(entry);
@@ -907,7 +1411,7 @@ public partial class TravelJournalManager
 		_memorialCountText.text = TravelJournalText.L($"{entries.Count} public note(s)", $"共 {entries.Count} 条公开笔记");
 		OWUIFactory.RefreshTextFont(_memorialCountText);
 
-		_saveMemorialBtn.Button.interactable = !pending;
+		_saveMemorialBtn.Button.interactable = !pending && entries.Count > 0;
 		_saveMemorialBtn.Label.text = TravelJournalText.L("Save Memorial Locally", "保存纪念册到本地");
 		OWUIFactory.RefreshTextFont(_saveMemorialBtn.Label);
 
@@ -918,7 +1422,10 @@ public partial class TravelJournalManager
 		_memorialSavedText.gameObject.SetActive(!string.IsNullOrEmpty(_memorialSavedPath));
 		if (!string.IsNullOrEmpty(_memorialSavedPath))
 		{
-			_memorialSavedText.text = TravelJournalText.L("Saved to: ", "已保存到：") + _memorialSavedPath;
+			_memorialSavedText.text = _memorialSaveFailed
+				? _memorialSavedPath
+				: TravelJournalText.L("Saved to: ", "已保存到：") + _memorialSavedPath;
+			_memorialSavedText.color = _memorialSaveFailed ? OWUITheme.AlertRed : OWUITheme.LiveGreen;
 			OWUIFactory.RefreshTextFont(_memorialSavedText);
 		}
 	}
@@ -1021,6 +1528,7 @@ public partial class TravelJournalManager
 
 		_memorialScrollView = OWUIFactory.CreateScrollView(panel, "MemorialScroll", 12f);
 		_memorialScrollView.ScrollRect.gameObject.AddComponent<LayoutElement>().flexibleHeight = 1f;
+		DisableScrollbarNavigation(_memorialScrollView);
 
 		_memorialCountText = OWUIFactory.CreateText(panel, "Count", "", 16, OWUITheme.MutedText);
 		_memorialCountText.gameObject.AddComponent<LayoutElement>().preferredHeight = 24f;

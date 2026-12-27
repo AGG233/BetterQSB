@@ -8,7 +8,7 @@ using UnityEngine;
 namespace QSB.TravelJournal;
 
 /// <summary>
-/// Per-Journey local persistence for authored entries. Writes go to a temporary file
+/// Per-profile, per-Journey local persistence for authored entries. Writes go to a temporary file
 /// first, then replace the target while keeping the previous version as a backup.
 /// </summary>
 public static class TravelJournalStore
@@ -79,6 +79,12 @@ public static class TravelJournalStore
 
 	public static string MemorialPath(string key) =>
 		Path.Combine(FolderPath, "memorial_" + SanitizeKey(key) + ".txt");
+
+	public static bool HasJournal(string key)
+	{
+		var path = JournalPath(key);
+		return File.Exists(path) || File.Exists(path + ".bak");
+	}
 
 	public static List<JournalEntry> Load(string key, string journey)
 	{

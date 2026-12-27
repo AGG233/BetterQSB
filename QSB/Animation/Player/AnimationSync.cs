@@ -27,6 +27,7 @@ public class AnimationSync : PlayerSyncObject
 	private AnimatorOverrideController _unsuitedAnimController;
 	private GameObject _suitedGraphics;
 	private GameObject _unsuitedGraphics;
+	private bool _suitStateApplied;
 
 	public AnimatorMirror Mirror { get; private set; }
 	public bool InSuitedUpState { get; set; }
@@ -55,7 +56,11 @@ public class AnimationSync : PlayerSyncObject
 	/// </summary>
 	private void SendInitialState(uint to) => NetworkAnimator.Invoke("Awake");
 
-	public void Reset() => InSuitedUpState = false;
+	public void Reset()
+	{
+		InSuitedUpState = false;
+		_suitStateApplied = false;
+	}
 
 	private void InitCommon(Transform modelRoot)
 	{
@@ -103,7 +108,7 @@ public class AnimationSync : PlayerSyncObject
 	public void InitRemote(Transform body)
 	{
 		InitCommon(body);
-		SetSuitState(QSBSceneManager.CurrentScene == OWScene.EyeOfTheUniverse);
+		SetSuitState(Player.SuitedUp || QSBSceneManager.CurrentScene == OWScene.EyeOfTheUniverse);
 		InitAccelerationSync();
 		ThrusterManager.CreateRemotePlayerVFX(Player);
 		ThrusterManager.CreateRemotePlayerSFX(Player);
@@ -139,12 +144,13 @@ public class AnimationSync : PlayerSyncObject
 			new PlayerSuitMessage(suitedUp).Send();
 		}
 
-		if (InSuitedUpState == suitedUp)
+		if (_suitStateApplied && InSuitedUpState == suitedUp)
 		{
 			return;
 		}
 
 		InSuitedUpState = suitedUp;
+		_suitStateApplied = true;
 		if (_unsuitedAnimController == null)
 		{
 			DebugLog.ToConsole($"Error - Unsuited controller is null. ({PlayerId})", MessageType.Error);
@@ -176,13 +182,15 @@ public class AnimationSync : PlayerSyncObject
 			_suitedGraphics?.SetActive(suitedUp);
 		}
 
+		Player.HelmetAnimator?.OnSuitStateChanged(suitedUp);
+
 		if (InvisibleAnimator == null)
 		{
 			DebugLog.ToConsole($"Error - InvisibleAnimator is null. ({PlayerId})", MessageType.Error);
 		}
 		else
 		{
-			InvisibleAnimator.runtimeAnimatorController = controller;
+			SwapController(InvisibleAnimator, controller);
 		}
 
 		if (VisibleAnimator == null)
@@ -191,7 +199,7 @@ public class AnimationSync : PlayerSyncObject
 		}
 		else
 		{
-			VisibleAnimator.runtimeAnimatorController = controller;
+			SwapController(VisibleAnimator, controller);
 		}
 
 		// Avoids "jumping" when putting on suit
@@ -205,17 +213,46 @@ public class AnimationSync : PlayerSyncObject
 			InvisibleAnimator.SetBool("Grounded", true);
 		}
 
+		if (Mirror == null)
+		{
+			DebugLog.ToConsole($"Error - Mirror is null. ({PlayerId})", MessageType.Error);
+		}
+		else
+		{
+			Mirror.RebuildFloatParams();
+		}
+
 		if (NetworkAnimator == null)
 		{
 			DebugLog.ToConsole($"Error - NetworkAnimator is null. ({PlayerId})", MessageType.Error);
 		}
-		else if (Mirror == null)
+		else
 		{
-			DebugLog.ToConsole($"Error - Mirror is null. ({PlayerId})", MessageType.Error);
+			NetworkAnimator.Invoke("Awake");
+		}
+	}
+
+	private static void SwapController(Animator animator, RuntimeAnimatorController controller)
+	{
+		if (animator == null)
+		{
+			return;
 		}
 
-		Mirror.RebuildFloatParams();
-		NetworkAnimator.Invoke("Awake");
+		var layerCount = animator.layerCount;
+		var layerWeights = new float[layerCount];
+		for (var i = 0; i < layerCount; i++)
+		{
+			layerWeights[i] = animator.GetLayerWeight(i);
+		}
+
+		animator.runtimeAnimatorController = controller;
+
+		var restoredCount = Math.Min(layerCount, animator.layerCount);
+		for (var i = 0; i < restoredCount; i++)
+		{
+			animator.SetLayerWeight(i, layerWeights[i]);
+		}
 	}
 
 	public void PickUpItem(int animHash)

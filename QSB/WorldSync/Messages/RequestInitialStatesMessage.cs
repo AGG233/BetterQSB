@@ -13,6 +13,7 @@ namespace QSB.WorldSync.Messages;
 public class RequestInitialStatesMessage : QSBMessage
 {
 	public RequestInitialStatesMessage() => To = 0;
+	public override bool AllowRelay(bool fromHost) => !fromHost && To == 0;
 
 	public override void OnReceiveRemote() =>
 		Delay.RunWhen(() => QSBWorldSync.AllObjectsReady,

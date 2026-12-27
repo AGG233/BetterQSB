@@ -32,6 +32,8 @@ public class ServerTimeMessage : QSBMessage
 		SecondsRemaining = reader.Read<float>();
 	}
 
+	public override bool AllowRelay(bool fromHost) => fromHost;
+
 	public override void OnReceiveRemote()
 		=> WakeUpSync.LocalInstance?.OnClientReceiveMessage(ServerTime, LoopCount, SecondsRemaining);
 }

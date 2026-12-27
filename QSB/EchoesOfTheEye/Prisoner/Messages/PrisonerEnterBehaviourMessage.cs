@@ -9,6 +9,8 @@ public class PrisonerEnterBehaviourMessage : QSBWorldObjectMessage<QSBPrisonerBr
 	public PrisonerEnterBehaviourMessage(PrisonerBehavior behaviour, PrisonerBehaviourCueMarker marker)
 		: base((behaviour, marker != null ? marker.GetWorldObject<QSBPrisonerMarker>().ObjectId : -1)) { }
 
+	public override bool AllowRelay(bool fromHost) => fromHost;
+
 	public override void OnReceiveRemote()
 	{
 		var marker = (Data.markerIndex == -1) ? null : Data.markerIndex.GetWorldObject<QSBPrisonerMarker>().Transform;

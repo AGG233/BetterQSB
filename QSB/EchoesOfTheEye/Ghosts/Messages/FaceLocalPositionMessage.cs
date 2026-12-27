@@ -8,6 +8,7 @@ namespace QSB.EchoesOfTheEye.Ghosts.Messages;
 public class FaceLocalPositionMessage : QSBWorldObjectMessage<QSBGhostController, (Vector3 localPosition, float degreesPerSecond, float turnAcceleration)>
 {
 	public FaceLocalPositionMessage(Vector3 localPos, float degPerSecond, float turnAccel) : base((localPos, degPerSecond, turnAccel)) { }
+	public override bool AllowRelay(bool fromHost) => fromHost;
 
 	public override void OnReceiveRemote()
 	{

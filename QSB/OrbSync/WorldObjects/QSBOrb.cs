@@ -29,6 +29,9 @@ public class QSBOrb : LinkedWorldObject<NomaiInterfaceOrb, NomaiOrbTransformSync
 	public int DragSession { get; private set; }
 
 	private static int _nextDragSession;
+	// Server ledger is separate from this client's optimistic local drag.
+	internal readonly DragLedger ServerDrag = new();
+	private uint _appliedRevision;
 	private float _nextOwnershipRequestAt;
 
 	internal bool TryRequestOwnership(float now) =>
@@ -36,10 +39,13 @@ public class QSBOrb : LinkedWorldObject<NomaiInterfaceOrb, NomaiOrbTransformSync
 
 	public override void SendInitialState(uint to)
 	{
-		this.SendMessage(new OrbDragMessage(AttachedObject._isBeingDragged, DragOwnerId, DragSession) { To = to });
-		var slotIndex = Array.IndexOf(AttachedObject._slots, AttachedObject._occupiedSlot);
+		if (QSBCore.IsHost) SendDragSnapshot(to);
+		var slotIndex = AttachedObject != null ? Array.IndexOf(AttachedObject._slots, AttachedObject._occupiedSlot) : -1;
 		this.SendMessage(new OrbSlotMessage(slotIndex, false) { To = to });
 	}
+
+	internal void SendDragSnapshot(uint to) =>
+		this.SendMessage(new OrbDragMessage(ServerDrag.Owner != 0, ServerDrag.Owner, ServerDrag.Session) { To = to });
 
 	public void BeginLocalDrag()
 	{
@@ -48,13 +54,34 @@ public class QSBOrb : LinkedWorldObject<NomaiInterfaceOrb, NomaiOrbTransformSync
 		DragSession = ++_nextDragSession;
 	}
 
+	internal void ApplyDrag(uint revision, bool dragging, uint owner, int session, bool snapshot)
+	{
+		if (revision < _appliedRevision || (revision == _appliedRevision && !snapshot)) return;
+		_appliedRevision = revision;
+		if (!dragging && snapshot)
+		{
+			SetDragging(false, DragOwnerId, DragSession);
+			return;
+		}
+		// Never restart our own already released drag from the delayed echo.
+		if (dragging && owner == QSBPlayerManager.LocalPlayerId &&
+			(!IsLocallyDragging || DragSession != session)) return;
+		SetDragging(dragging, owner, session);
+	}
+
 	// Called by the initiator on release or authority loss, and by the host
 	// when the initiator disconnects. Capture the session before clearing it.
 	internal void EndDrag()
 	{
-		var cancel = new OrbDragMessage(false, DragOwnerId, DragSession);
-		SetDragging(false, DragOwnerId, DragSession);
-		this.SendMessage(cancel);
+		var ownerId = DragOwnerId;
+		var session = DragSession;
+		SetDragging(false, ownerId, session);
+		if (ownerId == 0 && session == 0)
+		{
+			return;
+		}
+
+		this.SendMessage(new OrbDragMessage(false, ownerId, session));
 	}
 
 	private void ClearDragOwnership()
@@ -65,8 +92,18 @@ public class QSBOrb : LinkedWorldObject<NomaiInterfaceOrb, NomaiOrbTransformSync
 
 	public void SetDragging(bool value, uint ownerId, int session)
 	{
+		if (AttachedObject == null)
+		{
+			return;
+		}
+
 		if (value)
 		{
+			if (ownerId == 0)
+			{
+				return;
+			}
+
 			if (AttachedObject._isBeingDragged && DragOwnerId == ownerId && DragSession == session)
 			{
 				return;
@@ -76,7 +113,10 @@ public class QSBOrb : LinkedWorldObject<NomaiInterfaceOrb, NomaiOrbTransformSync
 			DragOwnerId = ownerId;
 			DragSession = session;
 			AttachedObject._isBeingDragged = true;
-			AttachedObject._interactibleCollider.enabled = false;
+			if (AttachedObject._interactibleCollider != null)
+			{
+				AttachedObject._interactibleCollider.enabled = false;
+			}
 			if (!wasDragging && AttachedObject._orbAudio != null)
 			{
 				AttachedObject._orbAudio.PlayStartDragClip();
@@ -98,7 +138,10 @@ public class QSBOrb : LinkedWorldObject<NomaiInterfaceOrb, NomaiOrbTransformSync
 			}
 
 			AttachedObject._isBeingDragged = false;
-			AttachedObject._interactibleCollider.enabled = true;
+			if (AttachedObject._interactibleCollider != null)
+			{
+				AttachedObject._interactibleCollider.enabled = true;
+			}
 			IsLocallyDragging = false;
 			ClearDragOwnership();
 		}

@@ -4,6 +4,8 @@ using QSB.Messaging;
 using QSB.Player;
 using QSB.QuantumSync.Messages;
 using QSB.QuantumSync.WorldObjects;
+using QSB.ShipSync;
+using QSB.Spectate;
 using QSB.Utility;
 using QSB.WorldSync;
 using System.Collections.Generic;
@@ -100,6 +102,72 @@ public class QuantumManager : WorldObjectManager
 		return visibilityObject is QuantumObject;
 	}
 
+	private static bool IsLandingCameraUsable(LandingCamera landingCam, ShipCameraComponent landingCamComponent)
+	{
+		return landingCam != null
+			&& landingCam.enabled
+			&& landingCam.owCamera != null
+			&& landingCam.owCamera.enabled
+			&& (landingCamComponent == null || !landingCamComponent.isDamaged);
+	}
+
+	public static OWCamera GetPlayerCamera(PlayerInfo player)
+	{
+		if (player == null)
+		{
+			return null;
+		}
+
+		var shipManager = ShipManager.Instance;
+		if (player.PlayerId == QSBPlayerManager.LocalPlayerId)
+		{
+			if (SpectateManager.Instance?.IsSpectating == true)
+			{
+				return player.Camera;
+			}
+
+			var activeCamera = Locator.GetActiveCamera();
+			if (activeCamera != null && activeCamera.GetComponent<LandingCamera>() != null)
+			{
+				var cockpit = shipManager != null ? shipManager.CockpitController : null;
+				var landingCam = activeCamera.GetComponent<LandingCamera>();
+				var landingCamComponent = cockpit != null ? cockpit._landingCamComponent : null;
+				return IsLandingCameraUsable(landingCam, landingCamComponent) ? activeCamera : player.Camera;
+			}
+
+			return IsPlayerViewCamera(activeCamera) ? activeCamera : player.Camera;
+		}
+
+		if (shipManager != null && player.PlayerId == shipManager.CurrentFlyer)
+		{
+			var cockpit = shipManager.CockpitController;
+			var landingCam = cockpit != null ? cockpit._landingCam : null;
+			var landingCamComponent = cockpit != null ? cockpit._landingCamComponent : null;
+			if (IsLandingCameraUsable(landingCam, landingCamComponent))
+			{
+				return landingCam.owCamera;
+			}
+		}
+
+		return player.Camera;
+	}
+
+	/// <summary>
+	/// Only the real player view, a probe camera or a landing camera observes the world.
+	/// Map, dialogue, cutscene and other UI cameras fall back to the player camera.
+	/// </summary>
+	private static bool IsPlayerViewCamera(OWCamera camera)
+	{
+		if (camera == null)
+		{
+			return false;
+		}
+
+		return camera == Locator.GetPlayerCamera()
+			|| camera.GetComponent<ProbeCamera>() != null
+			|| camera.GetComponent<LandingCamera>() != null;
+	}
+
 	public static (bool FoundPlayers, List<PlayerInfo> PlayersWhoCanSee) IsVisibleUsingCameraFrustum(ShapeVisibilityTracker tracker, bool ignoreLocalCamera)
 	{
 		if (!QSBWorldSync.AllObjectsReady)
@@ -130,13 +198,14 @@ public class QuantumManager : WorldObjectManager
 		var foundPlayers = false;
 		foreach (var player in playersWithCameras)
 		{
-			if (player.Camera == null)
+			var camera = GetPlayerCamera(player);
+			if (camera == null)
 			{
 				DebugLog.ToConsole($"Warning - Camera is null for id:{player}!", MessageType.Warning);
 				continue;
 			}
 
-			var isInFrustum = tracker.IsInFrustum(player.Camera.GetFrustumPlanes());
+			var isInFrustum = tracker.IsInFrustum(camera.GetFrustumPlanes());
 			if (isInFrustum)
 			{
 				playersWhoCanSee.Add(player);
@@ -147,20 +216,73 @@ public class QuantumManager : WorldObjectManager
 		return (foundPlayers, playersWhoCanSee);
 	}
 
-	public static bool IsVisible(ShapeVisibilityTracker tracker, bool ignoreLocalCamera) =>
-		tracker.gameObject.activeInHierarchy
-		&& IsVisibleUsingCameraFrustum(tracker, ignoreLocalCamera).FoundPlayers
-		&& QSBPlayerManager.GetPlayersWithCameras(!ignoreLocalCamera, IsQuantumVisibilityTracker(tracker))
-			.Any(x => VisibilityOccluder.CanYouSee(tracker, x.Camera.mainCamera.transform.position));
+	public static bool IsVisible(ShapeVisibilityTracker tracker, bool ignoreLocalCamera)
+	{
+		if (tracker == null || !tracker.gameObject.activeInHierarchy)
+		{
+			return false;
+		}
+
+		var (foundPlayers, playersWhoCanSee) = IsVisibleUsingCameraFrustum(tracker, ignoreLocalCamera);
+		return foundPlayers && playersWhoCanSee.Any(x =>
+		{
+			var camera = GetPlayerCamera(x);
+			return camera != null
+				&& camera.mainCamera != null
+				&& VisibilityOccluder.CanYouSee(tracker, camera.mainCamera.transform.position);
+		});
+	}
+
+	public static bool IsVisibleToOtherPlayers(QuantumObject obj)
+	{
+		if (!QSBWorldSync.AllObjectsReady || obj == null || obj._visibilityTrackers == null)
+		{
+			return false;
+		}
+
+		foreach (var tracker in obj._visibilityTrackers)
+		{
+			if (tracker == null || !tracker.gameObject.activeInHierarchy)
+			{
+				continue;
+			}
+
+			if (tracker is ShapeVisibilityTracker shapeTracker)
+			{
+				if (IsVisible(shapeTracker, ignoreLocalCamera: true))
+				{
+					return true;
+				}
+			}
+			else if (tracker is RendererVisibilityTracker rendererTracker)
+			{
+				var players = QSBPlayerManager.GetPlayersWithCameras(
+					includeLocalCamera: false,
+					excludeInvisible: IsQuantumVisibilityTracker(rendererTracker));
+				if (players.Any(x =>
+				{
+					var camera = GetPlayerCamera(x);
+					return camera != null
+						&& rendererTracker._renderer != null
+						&& GeometryUtility.TestPlanesAABB(camera.GetFrustumPlanes(), rendererTracker._renderer.bounds)
+						&& (!rendererTracker._checkFrustumOcclusion || !rendererTracker.IsOccludedFromPosition(camera.transform.position));
+				}))
+				{
+					return true;
+				}
+			}
+		}
+
+		return false;
+	}
 
 	public static IEnumerable<PlayerInfo> GetEntangledPlayers(QuantumObject obj)
 	{
-		if (!QSBWorldSync.AllObjectsReady)
+		if (!QSBWorldSync.AllObjectsReady || obj == null || !obj.TryGetWorldObject<IQSBQuantumObject>(out var worldObj))
 		{
 			return Enumerable.Empty<PlayerInfo>();
 		}
 
-		var worldObj = obj.GetWorldObject<IQSBQuantumObject>();
 		return QSBPlayerManager.PlayerList.Where(x => x.EntangledObject == worldObj);
 	}
 

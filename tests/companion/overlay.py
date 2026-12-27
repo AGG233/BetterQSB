@@ -18,8 +18,17 @@ def snapshot(directory):
 base = Path(argv[1])
 name = 'Raicuparta.QuantumSpaceBuddies'
 overlay = Path('QSB/bin', name + '-overlay.zip')
-replaced = {'QSB.dll', 'default-config.json'}
-added = {'Concentus.dll', 'Concentus-LICENSE.txt'}
+build = Path('QSB/bin/Release')
+expected = {f: build / f for f in ('QSB.dll', 'QSBPatcher.exe', 'SteamTransport.dll',
+            'default-config.json', 'manifest.json', 'Concentus.dll', 'Concentus-LICENSE.txt')}
+expected['QSB-NH.dll'] = Path('QSB-NH/bin/Release/QSB-NH.dll')
+for folder, pattern in [('Native', '*'), ('Translations', '*.json')]:
+    for path in (Path('QSB') / folder).glob(pattern):
+        if path.is_file():
+            expected[folder + '/' + path.name] = path
+assert any(f.startswith('Native/') for f in expected)
+replaced = {f for f in expected if (base / f).is_file()}
+added = set(expected) - replaced
 with TemporaryDirectory() as tmp, ZipFile(overlay) as patch:
     mods = Path(tmp) / 'OWML/Mods'
     mod = mods / name
@@ -28,14 +37,16 @@ with TemporaryDirectory() as tmp, ZipFile(overlay) as patch:
     (mod / 'config.json').write_text('{"settings":{"shipDamage":{"value":false}}}')
     before = snapshot(mods)
     files = {name + '/' + f for f in replaced | added}
-    assert len(patch.namelist()) == 4 and set(patch.namelist()) == files
+    assert len(patch.namelist()) == len(files) and set(patch.namelist()) == files
     assert patch.testzip() is None
-    for f in files:
-        assert patch.read(f) == (Path('QSB/bin/Release') / Path(f).name).read_bytes()
+    for f, source in expected.items():
+        assert patch.read(name + '/' + f) == source.read_bytes(), f
     patch.extractall(mods)
     after = snapshot(mods)
     assert after.keys() - before.keys() == {Path(name, f) for f in added}
-    assert {f for f in before if before[f] != after[f]} == {Path(name, f) for f in replaced}
+    changed = {f for f in before if before[f] != after[f]}
+    assert Path(name, "QSB.dll") in changed
+    assert changed <= {Path(name, f) for f in replaced}
     patch.extractall(mods)
     assert snapshot(mods) == after
     executable = Path(tmp) / "References.exe"
@@ -49,4 +60,4 @@ with TemporaryDirectory() as tmp, ZipFile(overlay) as patch:
     for f in added:
         (mod / f).unlink()
     assert snapshot(mods) == before
-    print('PASS overlay x2 + rollback, untouched', len(before) - 2, 'files')
+    print('PASS overlay x2 + rollback, untouched', len(before) - len(changed), 'files')

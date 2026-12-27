@@ -51,6 +51,7 @@ public static class QSBMessageManager
 			var msg = wrapper.Msg;
 			if (msg == null || conn.identity == null) return;
 			msg.From = conn.identity.netId;
+			if (!msg.AllowRelay(conn == NetworkServer.localConnection)) return;
 			if (!Companion.KnowledgeProgressPolicy.AllowMessage(msg, msg.From)) return;
 			if (msg is HUD.Messages.ChatMessage && Companion.CompanionSession.FinaleActive) return;
 			OnServerReceive(msg);
@@ -66,8 +67,8 @@ public static class QSBMessageManager
 		_rxPath = Path.Combine(QSBCore.Helper.Manifest.ModFolderPath, $"{time}_rx_log.txt");
 		_txPath = Path.Combine(QSBCore.Helper.Manifest.ModFolderPath, $"{time}_tx_log.txt");
 
-		File.Create(_rxPath);
-		File.Create(_txPath);
+		using (File.Create(_rxPath)) { }
+		using (File.Create(_txPath)) { }
 	}
 
 	private static void OnServerReceive(QSBMessage msg)
@@ -211,13 +212,7 @@ public static class QSBMessageManager
 
 		DebugLog.DebugWrite($"{(transmit ? "TX" : "RX")} {msg.GetType().Name} from:{msg.From} to:{msg.To}");
 
-		var fileLines = File.ReadAllLines(filepath);
-
-		var newlines = new List<string>();
-		newlines.AddRange(fileLines);
-		newlines.Add($"{msg.GetType().Name},{msg.From},{msg.To}");
-
-		File.WriteAllLines(filepath, newlines);
+		File.AppendAllText(filepath, $"{msg.GetType().Name},{msg.From},{msg.To}{Environment.NewLine}");
 	}
 }
 

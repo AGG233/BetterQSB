@@ -1,4 +1,4 @@
-﻿using GhostEnums;
+using GhostEnums;
 using QSB.Player;
 using QSB.Utility;
 using System;
@@ -12,8 +12,10 @@ namespace QSB.EchoesOfTheEye.Ghosts.Actions;
 public class QSBGrabAction : QSBGhostAction
 {
 	private bool _playerIsGrabbed;
+	private float _grabTime;
 	private bool _grabAnimComplete;
 	private PlayerInfo _grabbedPlayer;
+	private int _grabAttempt;
 
 	public override GhostAction.Name GetName()
 	{
@@ -27,7 +29,7 @@ public class QSBGrabAction : QSBGhostAction
 			return -100f;
 		}
 
-		if (_playerIsGrabbed || !_data.interestedPlayer.sensor.inContactWithPlayer)
+		if (_playerIsGrabbed || _data.interestedPlayer.player.IsAttached || !_data.interestedPlayer.sensor.inContactWithPlayer)
 		{
 			return -100f;
 		}
@@ -42,6 +44,10 @@ public class QSBGrabAction : QSBGhostAction
 
 	protected override void OnEnterAction()
 	{
+		_grabAttempt = 0;
+		_grabbedPlayer = null;
+		_playerIsGrabbed = false;
+		_grabAnimComplete = false;
 		_effects.SetMovementStyle(GhostEffects.MovementStyle.Chase);
 		_effects.PlayGrabAnimation();
 		_effects.AttachedObject.OnGrabComplete += OnGrabComplete;
@@ -55,25 +61,43 @@ public class QSBGrabAction : QSBGhostAction
 
 	protected override void OnExitAction()
 	{
+		ReleaseGrabbedPlayer();
 		_effects.PlayDefaultAnimation();
 		_playerIsGrabbed = false;
 		_grabAnimComplete = false;
 		_effects.AttachedObject.OnGrabComplete -= OnGrabComplete;
+	}
+
+	internal void ReleaseGrabbedPlayer()
+	{
+		if (_grabAttempt != 0)
+		{
+			var controller = _controller;
+			var grab = controller != null ? controller.GetGrabController() : null;
+			if (grab != null)
+			{
+				grab.ReleaseAttempt(_grabAttempt);
+			}
+			_grabAttempt = 0;
+		}
 		_grabbedPlayer = null;
 	}
 
 	public override bool Update_Action()
 	{
-		if (_grabbedPlayer != null && !_grabbedPlayer.InDreamWorld)
+		if (_grabbedPlayer != null && (!_grabbedPlayer.InDreamWorld || _grabbedPlayer.IsDeadOrAwaitingRespawn
+			|| !QSBPlayerManager.PlayerList.Contains(_grabbedPlayer)))
 		{
 			return false;
 		}
 
 		if (_playerIsGrabbed)
 		{
-			return true;
+			var grab = _controller.GetGrabController();
+			return !grab.Rejected && UnityEngine.Time.time - _grabTime < (grab.Confirmed ? 12f : 4f);
 		}
 
+		if (_data.interestedPlayer == null || _data.interestedPlayer.player.IsAttached) return false;
 		if (_data.interestedPlayer.playerLocation.distanceXZ > 1.7f)
 		{
 			_controller.MoveToLocalPosition(_data.interestedPlayer.playerLocation.localPosition, MoveType.GRAB);
@@ -92,17 +116,20 @@ public class QSBGrabAction : QSBGhostAction
 				$"\r\nIn Grab Window:{_sensors.AttachedObject._animator.GetFloat("GrabWindow") > 0.5f}");
 		}
 
-		return !_grabAnimComplete;
+		return _playerIsGrabbed || !_grabAnimComplete;
 	}
 
 	private void GrabPlayer(GhostPlayer player)
 	{
 		_grabbedPlayer = player.player;
 		_playerIsGrabbed = true;
+		_grabTime = UnityEngine.Time.time;
 		_controller.StopMovingInstantly();
 		_controller.StopFacing();
 		_controller.SetLanternConcealed(true, false);
-		_controller.GetGrabController().GrabPlayer(1f, player);
+		var grab = _controller.GetGrabController();
+		grab.GrabPlayer(1f, player);
+		_grabAttempt = grab.CurrentAttempt;
 	}
 
 	private void OnGrabComplete()

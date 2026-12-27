@@ -7,7 +7,7 @@
 	"version": "1.5.1",
 	"owmlVersion": "2.16.1",
 	"dependencies": [ "JohnCorby.VanillaFix" ],
-	"pathsToPreserve": [ "debugsettings.json", "companion-keys.json", "RadioHabituation.json", "RadioHabituation.backup.json" ],
+	"pathsToPreserve": [ "debugsettings.json", "companion-keys.json", "RadioHabituation.json", "RadioHabituation.backup.json", "TravelJournal" ],
 	"conflicts": [
 		"Vesper.AutoResume",
 		"Vesper.OuterWildsMMO",

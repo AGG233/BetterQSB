@@ -12,9 +12,10 @@ public class ShipRecoveryPoint : MonoBehaviour
 	private PlayerResources _playerResources;
 	private PlayerAudioController _playerAudioController;
 	private bool _recovering;
+	private bool _refillingFuel;
+	private bool _refillingHealth;
 	private int _refillIndex;
 	private int _respawnIndex;
-	private bool _wearingSuit;
 	private UITextType _respawnPlayerText;
 
 	private void Awake()
@@ -27,39 +28,54 @@ public class ShipRecoveryPoint : MonoBehaviour
 
 		_refillIndex = _interactVolume.AddInteraction(InputLibrary.interact, InputMode.Character, UITextType.None, true, true);
 		_respawnIndex = _interactVolume.AddInteraction(InputLibrary.interactSecondary, InputMode.Character, _respawnPlayerText, true, true);
-
-		GlobalMessenger.AddListener(OWEvents.SuitUp, OnSuitUp);
-		GlobalMessenger.AddListener(OWEvents.RemoveSuit, OnRemoveSuit);
 	}
 
 	private void Start()
 	{
-		_playerResources = Locator.GetPlayerTransform().GetComponent<PlayerResources>();
+		_playerResources = Locator.GetPlayerTransform()?.GetComponent<PlayerResources>();
 		_playerAudioController = Locator.GetPlayerAudioController();
+	}
+
+	private void OnDisable()
+	{
+		StopRecovery();
 	}
 
 	private void OnDestroy()
 	{
-		_interactVolume.OnPressInteract -= OnPressInteract;
-		_interactVolume.OnGainFocus -= OnGainFocus;
-		GlobalMessenger.RemoveListener(OWEvents.SuitUp, OnSuitUp);
-		GlobalMessenger.RemoveListener(OWEvents.RemoveSuit, OnRemoveSuit);
+		StopRecovery();
+		if (_interactVolume != null)
+		{
+			_interactVolume.OnPressInteract -= OnPressInteract;
+			_interactVolume.OnGainFocus -= OnGainFocus;
+		}
 	}
 
-	private void OnSuitUp()
-		=> _wearingSuit = true;
+	private void StopRecovery()
+	{
+		if (!_recovering)
+		{
+			return;
+		}
 
-	private void OnRemoveSuit()
-		=> _wearingSuit = false;
+		_recovering = false;
+		_refillingFuel = false;
+		_refillingHealth = false;
+		if (_playerResources != null)
+		{
+			_playerResources.StopRefillResources();
+		}
+	}
 
 	private void OnGainFocus()
 	{
 		if (_playerResources == null)
 		{
-			_playerResources = Locator.GetPlayerTransform().GetComponent<PlayerResources>();
+			_playerResources = Locator.GetPlayerTransform()?.GetComponent<PlayerResources>();
 		}
 
-		if (RespawnManager.Instance.RespawnNeeded && !ShipManager.Instance.IsShipWrecked)
+		if (RespawnManager.Instance != null && RespawnManager.Instance.RespawnNeeded
+			&& ShipManager.Instance != null && !ShipManager.Instance.IsShipWrecked)
 		{
 			_interactVolume.EnableSingleInteraction(true, _respawnIndex);
 			_interactVolume.SetKeyCommandVisible(true, _respawnIndex);
@@ -72,8 +88,9 @@ public class ShipRecoveryPoint : MonoBehaviour
 			_interactVolume.GetInteractionAt(_respawnIndex).cachedScreenPrompt.SetDisplayState(ScreenPrompt.DisplayState.GrayedOut);
 		}
 
-		var needsHealing = _playerResources.GetHealthFraction() != 1f;
-		var needsRefueling = _playerResources.GetFuelFraction() != 1f;
+		var wearingSuit = PlayerState.IsWearingSuit();
+		var needsHealing = _playerResources != null && _playerResources.GetHealthFraction() < 1f;
+		var needsRefueling = wearingSuit && _playerResources != null && _playerResources.GetFuelFraction() < 1f;
 
 		UITextType uiTextType;
 		bool keyCommandVisible;
@@ -100,7 +117,7 @@ public class ShipRecoveryPoint : MonoBehaviour
 
 		_interactVolume.ChangePrompt(uiTextType, _refillIndex);
 
-		if (_wearingSuit)
+		if (wearingSuit || needsHealing)
 		{
 			_interactVolume.EnableSingleInteraction(true, _refillIndex);
 			_interactVolume.SetKeyCommandVisible(keyCommandVisible, _refillIndex);
@@ -118,7 +135,7 @@ public class ShipRecoveryPoint : MonoBehaviour
 	{
 		if (inputCommand == _interactVolume.GetInteractionAt(_refillIndex).inputCommand)
 		{
-			if (!_wearingSuit)
+			if (_recovering)
 			{
 				return;
 			}
@@ -127,12 +144,18 @@ public class ShipRecoveryPoint : MonoBehaviour
 		}
 		else if (inputCommand == _interactVolume.GetInteractionAt(_respawnIndex).inputCommand)
 		{
-			if (!RespawnManager.Instance.RespawnNeeded || ShipManager.Instance.IsShipWrecked)
+			if (RespawnManager.Instance == null || !RespawnManager.Instance.RespawnNeeded
+				|| ShipManager.Instance == null || ShipManager.Instance.IsShipWrecked)
 			{
 				return;
 			}
 
 			RespawnManager.Instance.RespawnSomePlayer();
+			_interactVolume.ResetInteraction();
+			if (_interactVolume._focused)
+			{
+				OnGainFocus();
+			}
 		}
 		else
 		{
@@ -142,32 +165,43 @@ public class ShipRecoveryPoint : MonoBehaviour
 
 	private void HandleRecovery()
 	{
-		var needsRefueling = _playerResources.GetFuelFraction() != 1f;
-		var needsHealing = _playerResources.GetHealthFraction() != 1f;
-		var needsRefill = false;
-
-		if (needsRefueling)
+		if (_recovering)
 		{
-			needsRefill = true;
+			return;
 		}
 
-		if (needsHealing)
+		if (_playerResources == null)
 		{
-			needsRefill = true;
+			_playerResources = Locator.GetPlayerTransform()?.GetComponent<PlayerResources>();
+		}
+		if (_playerAudioController == null)
+		{
+			_playerAudioController = Locator.GetPlayerAudioController();
+		}
+		if (_playerResources == null)
+		{
+			_interactVolume.ResetInteraction();
+			return;
 		}
 
-		if (needsRefill)
+		var wearingSuit = PlayerState.IsWearingSuit();
+		var needsRefueling = wearingSuit && _playerResources.GetFuelFraction() < 1f;
+		var needsHealing = _playerResources.GetHealthFraction() < 1f;
+
+		if (needsRefueling || needsHealing)
 		{
-			_playerResources.StartRefillResources(true, true);
+			_refillingFuel = needsRefueling;
+			_refillingHealth = needsHealing;
+			_playerResources.StartRefillResources(_refillingFuel, _refillingHealth);
 
 			if (_playerAudioController != null)
 			{
-				if (needsRefueling)
+				if (_refillingFuel)
 				{
 					_playerAudioController.PlayRefuel();
 				}
 
-				if (needsHealing)
+				if (_refillingHealth)
 				{
 					_playerAudioController.PlayMedkit();
 				}
@@ -185,21 +219,35 @@ public class ShipRecoveryPoint : MonoBehaviour
 	{
 		if (_recovering)
 		{
-			var doneRecovering = true;
-			if (_playerResources.GetFuelFraction() < 1f)
+			if (_playerResources == null)
 			{
-				doneRecovering = false;
+				StopRecovery();
 			}
-
-			if (_playerResources.GetHealthFraction() < 1f)
+			else
 			{
-				doneRecovering = false;
-			}
+				var doneRecovering = true;
+				if (_refillingFuel && PlayerState.IsWearingSuit() && _playerResources.GetFuelFraction() < 1f)
+				{
+					doneRecovering = false;
+				}
 
-			if (doneRecovering)
-			{
-				_playerResources.StopRefillResources();
-				_recovering = false;
+				if (_refillingHealth && _playerResources.GetHealthFraction() < 1f)
+				{
+					doneRecovering = false;
+				}
+
+				if (doneRecovering)
+				{
+					StopRecovery();
+					if (_interactVolume != null)
+					{
+						_interactVolume.ResetInteraction();
+						if (_interactVolume._focused)
+						{
+							OnGainFocus();
+						}
+					}
+				}
 			}
 		}
 

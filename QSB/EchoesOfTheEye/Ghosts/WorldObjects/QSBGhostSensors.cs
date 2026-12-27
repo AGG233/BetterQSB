@@ -47,7 +47,7 @@ public class QSBGhostSensors : WorldObject<GhostSensors>, IGhostObject
 	}
 
 	public bool CanGrabPlayer(GhostPlayer player)
-		=> !PlayerState.IsAttached() // TODO : check for each player
+		=> !(player.player.IsLocalPlayer ? PlayerState.IsAttached() : player.player.IsAttached)
 			&& player.playerLocation.distanceXZ < 2f + AttachedObject._grabDistanceBuff
 			&& player.playerLocation.toPosition.y > -2f
 			&& player.playerLocation.toPosition.y < 3f

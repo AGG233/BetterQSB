@@ -19,6 +19,7 @@ public class NomaiOrbTransformSync : UnsectoredTransformSync, ILinkedNetworkBeha
 	protected override float DistanceChangeThreshold => 1f;
 
 	private QSBOrb _qsbOrb;
+	internal QSBOrb Orb => _qsbOrb;
 	public void SetWorldObject(IWorldObject worldObject) => _qsbOrb = (QSBOrb)worldObject;
 
 	protected override Transform InitLocalTransform() => _qsbOrb.AttachedObject.transform;

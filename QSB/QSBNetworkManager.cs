@@ -365,6 +365,8 @@ public class QSBNetworkManager : NetworkManager, IAddComponentOnStart
 			WakeUpSync.LocalInstance.OnDisconnect();
 		}
 
+		QSBPatchManager.DoUnpatchType(QSBPatchTypes.RespawnTime);
+
 		if (_everConnected)
 		{
 			var specificType = QSBCore.IsHost ? QSBPatchTypes.OnServerClientConnect : QSBPatchTypes.OnNonServerClientConnect;
@@ -415,12 +417,10 @@ public class QSBNetworkManager : NetworkManager, IAddComponentOnStart
 			{
 				foreach (var orb in QSBWorldSync.GetWorldObjects<QSBOrb>())
 				{
-					if (orb.DragOwnerId != conn.identity.netId || orb.AttachedObject == null)
+					if (orb.ServerDrag.Owner == conn.identity.netId)
 					{
-						continue;
+						orb.SendMessage(new OrbSync.Messages.OrbDragMessage(false, orb.ServerDrag.Owner, orb.ServerDrag.Session));
 					}
-
-					orb.EndDrag();
 				}
 			}
 

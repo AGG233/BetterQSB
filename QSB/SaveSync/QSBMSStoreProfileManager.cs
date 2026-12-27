@@ -20,6 +20,7 @@ public class QSBMSStoreProfileManager : IProfileManager
 	private QSBX1SaveData _saveData;
 	private const string c_containerName = "OuterWildsConnectedStorage";
 	private GameSave _pendingGameSave;
+	private bool _pendingGameSaveIsMultiplayer;
 	private SettingsSave _pendingSettingsSave;
 	private GraphicSettings _pendingGfxSettingsSave;
 	private string _pendingInputActionsSave = "";
@@ -49,7 +50,7 @@ public class QSBMSStoreProfileManager : IProfileManager
 	public string currentProfileInputJSON => _saveData.inputActionsJson;
 	public bool isInitialized { get; private set; }
 	public bool isBusyWithFileOps => _fileOpsBusyLocks > 0;
-	public bool hasPendingSaveOperation => _pendingGameSave != null || _pendingSettingsSave != null || _pendingGfxSettingsSave != null || _pendingInputActionsSave != null;
+	public bool hasPendingSaveOperation => _pendingGameSave != null || _pendingSettingsSave != null || _pendingGfxSettingsSave != null || !string.IsNullOrEmpty(_pendingInputActionsSave);
 	public bool saveSystemAvailable { get; private set; }
 	public string userDisplayName => Gdk.Helpers.currentGamertag;
 
@@ -99,6 +100,7 @@ public class QSBMSStoreProfileManager : IProfileManager
 
 		_fileOpsBusyLocks = 0;
 		_pendingGameSave = null;
+		_pendingGameSaveIsMultiplayer = false;
 		_pendingSettingsSave = null;
 		_pendingGfxSettingsSave = null;
 		_pendingInputActionsSave = null;
@@ -118,18 +120,120 @@ public class QSBMSStoreProfileManager : IProfileManager
 
 	public void InitializeForEditor() { }
 
+	private Action<bool> _copyFinished;
+	private GameSave _previousMultiplayer;
+
+	// Drain earlier writes before associating the GDK callback with this copy.
+	internal void CopyForHosting(Action<bool> done)
+	{
+		if (_copyFinished != null) return;
+		var revision = QSBSceneManager.SceneRevision;
+		Delay.RunWhen(() => revision != QSBSceneManager.SceneRevision ||
+			(!isBusyWithFileOps && !hasPendingSaveOperation && !LoadManager.IsBusy()), () =>
+		{
+			if (revision != QSBSceneManager.SceneRevision || _copyFinished != null) { done(false); return; }
+			if (_saveData?.gameSave == null) { done(false); return; }
+			_previousMultiplayer = _saveData.gameMultSave;
+			_copyFinished = done;
+			try
+			{
+				var copy = CloneGameSave(_saveData.gameSave);
+				_saveData.gameMultSave = copy;
+				SaveGameInternal(copy, null, null, null, true);
+			}
+			catch (Exception ex)
+			{
+				Debug.LogException(ex);
+				FinishCopy(false);
+			}
+		});
+	}
+
+	private void FinishCopy(bool success)
+	{
+		var callback = _copyFinished;
+		if (callback == null) return;
+		_copyFinished = null;
+		if (!success) _saveData.gameMultSave = _previousMultiplayer;
+		_previousMultiplayer = null;
+		callback(success);
+	}
+
+	public GameSave CloneGameSave(GameSave source)
+	{
+		if (source == null)
+		{
+			return new GameSave();
+		}
+
+		if (_jsonSerializer == null)
+		{
+			_jsonSerializer = new JsonSerializer
+			{
+				SerializationBinder = new VersionDeserializationBinder()
+			};
+		}
+
+		using var stringWriter = new StringWriter();
+		using (var jsonWriter = new JsonTextWriter(stringWriter))
+		{
+			_jsonSerializer.Serialize(jsonWriter, source);
+		}
+
+		using var stringReader = new StringReader(stringWriter.ToString());
+		using var jsonReader = new JsonTextReader(stringReader);
+		return _jsonSerializer.Deserialize<GameSave>(jsonReader) ?? new GameSave();
+	}
+
 	public void SaveGame(GameSave gameSave, SettingsSave settSave, GraphicSettings gfxSettings, string inputJSON)
 	{
 		DebugLog.DebugWrite("MSStoreProfileManager.SaveGame");
+		var isMultiplayer = QSBCore.IsInMultiplayer;
+		if (gameSave != null && _saveData != null)
+		{
+			if (!isMultiplayer && ReferenceEquals(gameSave, _saveData.gameMultSave))
+			{
+				DebugLog.ToConsole("Refusing to write multiplayer save object into singleplayer save slot!", OWML.Common.MessageType.Error);
+				gameSave = null;
+			}
+			else if (isMultiplayer && ReferenceEquals(gameSave, _saveData.gameSave))
+			{
+				DebugLog.ToConsole("Cloning singleplayer save object before writing to multiplayer save slot.", OWML.Common.MessageType.Warning);
+				gameSave = CloneGameSave(gameSave);
+			}
+		}
+
 		if (isBusyWithFileOps || LoadManager.IsBusy())
 		{
-			_pendingGameSave = gameSave;
-			_pendingSettingsSave = settSave;
-			_pendingGfxSettingsSave = gfxSettings;
-			_pendingInputActionsSave = inputJSON;
+			if (gameSave != null)
+			{
+				_pendingGameSave = gameSave;
+				_pendingGameSaveIsMultiplayer = isMultiplayer;
+			}
+
+			if (settSave != null)
+			{
+				_pendingSettingsSave = settSave;
+			}
+
+			if (gfxSettings != null)
+			{
+				_pendingGfxSettingsSave = gfxSettings;
+			}
+
+			if (!string.IsNullOrEmpty(inputJSON))
+			{
+				_pendingInputActionsSave = inputJSON;
+			}
+
 			return;
 		}
 
+		SaveGameInternal(gameSave, settSave, gfxSettings, inputJSON, isMultiplayer);
+	}
+
+	private void SaveGameInternal(GameSave gameSave, SettingsSave settSave, GraphicSettings gfxSettings, string inputJSON, bool isMultiplayer)
+	{
 		var gameSaveData = new QSBX1SaveData();
 		var settingsSaveData = new QSBX1SaveData();
 		var saveGameSave = false;
@@ -137,16 +241,17 @@ public class QSBMSStoreProfileManager : IProfileManager
 		{
 			saveGameSave = true;
 
-			if (QSBCore.IsInMultiplayer)
+			if (isMultiplayer)
 			{
 				_saveData.gameMultSave = gameSave;
-				gameSaveData.gameMultSave = gameSave;
 			}
 			else
 			{
 				_saveData.gameSave = gameSave;
-				gameSaveData.gameSave = gameSave;
 			}
+
+			gameSaveData.gameSave = _saveData.gameSave;
+			gameSaveData.gameMultSave = _saveData.gameMultSave;
 		}
 
 		var saveGameSettings = false;
@@ -208,7 +313,6 @@ public class QSBMSStoreProfileManager : IProfileManager
 	private void WriteSaveToStorage(QSBX1SaveData saveData, string blobName)
 	{
 		DebugLog.DebugWrite("Saving to storage: " + blobName);
-		_fileOpsBusyLocks++;
 		var memoryStream = new MemoryStream();
 		using (JsonWriter jsonWriter = new JsonTextWriter(new StreamWriter(memoryStream)))
 		{
@@ -216,30 +320,42 @@ public class QSBMSStoreProfileManager : IProfileManager
 		}
 
 		var buffer = memoryStream.GetBuffer();
-		Gdk.Helpers.Save(buffer, blobName);
+		_fileOpsBusyLocks++;
+		try { Gdk.Helpers.Save(buffer, blobName); }
+		catch { _fileOpsBusyLocks--; throw; }
 	}
 
 	public void PerformPendingSaveOperation()
 	{
 		if (!isBusyWithFileOps && !LoadManager.IsBusy())
 		{
-			SaveGame(_pendingGameSave, _pendingSettingsSave, _pendingGfxSettingsSave, _pendingInputActionsSave);
+			var pendingGameSave = _pendingGameSave;
+			var pendingGameSaveIsMultiplayer = _pendingGameSaveIsMultiplayer;
+			var pendingSettingsSave = _pendingSettingsSave;
+			var pendingGfxSettingsSave = _pendingGfxSettingsSave;
+			var pendingInputActionsSave = _pendingInputActionsSave;
+
 			_pendingGameSave = null;
+			_pendingGameSaveIsMultiplayer = false;
 			_pendingSettingsSave = null;
 			_pendingGfxSettingsSave = null;
 			_pendingInputActionsSave = null;
+
+			SaveGameInternal(pendingGameSave, pendingSettingsSave, pendingGfxSettingsSave, pendingInputActionsSave, pendingGameSaveIsMultiplayer);
 		}
 	}
 
 	private void OnGameSaveComplete(object sender, string blobName)
 	{
 		_fileOpsBusyLocks--;
+		if (blobName == OW_GAME_SAVE_BLOB_NAME) FinishCopy(true);
 		DebugLog.DebugWrite("[GDK] save to blob " + blobName + " complete");
 	}
 
 	private void OnGameSaveFailed(object sender, string blobName)
 	{
 		_fileOpsBusyLocks--;
+		if (blobName == OW_GAME_SAVE_BLOB_NAME) FinishCopy(false);
 		DebugLog.DebugWrite("[GDK] save to blob " + blobName + " failed");
 	}
 

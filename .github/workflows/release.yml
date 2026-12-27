@@ -57,15 +57,41 @@ jobs:
 
       - name: Setup .NET
         uses: "actions/setup-dotnet@v4"
+        with:
+          dotnet-version: "10.0.x"
 
       - name: Build Mod
         run: dotnet build -c Release
+
+      - name: Build full install package
+        run: python .github/scripts/package_full.py
 
       - name: Upload Artifact
         uses: "actions/upload-artifact@v4"
         with:
           name: "${{ env.PROJ_USERNAME }}.${{ env.PROJ_NAME }}-overlay"
           path: QSB/obj/Release/overlay
+          if-no-files-found: error
+
+      - name: Upload Overlay Package
+        uses: "actions/upload-artifact@v4"
+        with:
+          name: "${{ env.PROJ_USERNAME }}.${{ env.PROJ_NAME }}-overlay-zip"
+          path: QSB/bin/${{ env.PROJ_USERNAME }}.${{ env.PROJ_NAME }}-overlay.zip
+          if-no-files-found: error
+
+      - name: Upload Full Install Package
+        uses: "actions/upload-artifact@v4"
+        with:
+          name: "${{ env.PROJ_USERNAME }}.${{ env.PROJ_NAME }}-full"
+          path: dist/*.zip
+          if-no-files-found: error
+
+      - name: Upload SHA256 Checksums
+        uses: "actions/upload-artifact@v4"
+        with:
+          name: SHA256SUMS
+          path: dist/SHA256SUMS.txt
           if-no-files-found: error
 
       - name: Create Release
@@ -76,6 +102,6 @@ jobs:
           tag: v${{ needs.pre_job.outputs.version }}
           name: Version ${{ needs.pre_job.outputs.version }}
           omitBodyDuringUpdate: true
-          artifacts: "QSB/bin/${{ env.PROJ_USERNAME }}.${{ env.PROJ_NAME }}-overlay.zip"
+          artifacts: "QSB/bin/${{ env.PROJ_USERNAME }}.${{ env.PROJ_NAME }}-overlay.zip,dist/*.zip,dist/SHA256SUMS.txt"
           draft: true
           prerelease: ${{ inputs.prerelease }}

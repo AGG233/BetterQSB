@@ -7,6 +7,7 @@ namespace QSB.EchoesOfTheEye.Ghosts.Messages;
 public class SpinMessage : QSBWorldObjectMessage<QSBGhostController, TurnSpeed>
 {
 	public SpinMessage(TurnSpeed turnSpeed) : base(turnSpeed) { }
+	public override bool AllowRelay(bool fromHost) => fromHost;
 
 	public override void OnReceiveRemote()
 	{

@@ -37,17 +37,23 @@ public class SteamTransport : Transport
 
 	public override bool Available() => true;
 
-	public override bool ClientConnected() => _client.IsConnected;
+	public override bool ClientConnected() => _client != null && _client.IsConnected;
 
 	public override void ClientConnect(string address)
 	{
+		if (_client != null)
+		{
+			_client.Close();
+			_client = null;
+		}
+
 		_client = new Client(this);
 		_client.Connect(address);
 	}
 
 	public override void ClientSend(ArraySegment<byte> segment, int channelId = 0)
 	{
-		_client.Send(segment, channelId);
+		_client?.Send(segment, channelId);
 	}
 
 	public override void ClientDisconnect()

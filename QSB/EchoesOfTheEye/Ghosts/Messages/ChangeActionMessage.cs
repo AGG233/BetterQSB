@@ -7,6 +7,7 @@ namespace QSB.EchoesOfTheEye.Ghosts.Messages;
 public class ChangeActionMessage : QSBWorldObjectMessage<QSBGhostBrain, GhostAction.Name>
 {
 	public ChangeActionMessage(GhostAction.Name name) : base(name) { }
+	public override bool AllowRelay(bool fromHost) => fromHost;
 
 	public override void OnReceiveRemote()
 	{

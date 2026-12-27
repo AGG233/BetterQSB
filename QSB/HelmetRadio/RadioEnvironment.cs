@@ -21,6 +21,7 @@ internal struct RadioStateMessage : NetworkMessage
 	public bool Dead;
 	public bool Bramble;
 	public bool GiantsDeep;
+	public byte Mic;
 	public bool CutOff;
 	public bool Credits;
 	public bool Underwater;
@@ -58,6 +59,7 @@ internal struct RadioSnapshotMessage : NetworkMessage
 	public bool Dead;
 	public bool Bramble;
 	public bool GiantsDeep;
+	public byte Mic;
 	public bool CutOff;
 	public bool Credits;
 	public bool Underwater;
@@ -121,6 +123,7 @@ public class RadioEnvironment : MonoBehaviour, IAddComponentOnStart
 		public bool Dead;
 		public bool Bramble;
 		public bool GiantsDeep;
+		public byte Mic;
 		public bool CutOff;
 		public bool Credits;
 		public bool Underwater;
@@ -307,11 +310,14 @@ public class RadioEnvironment : MonoBehaviour, IAddComponentOnStart
 		}
 	}
 
-	/// <summary>
-	/// Supernova no longer permanently mutes voice: after a 1.5s magnetic surge,
-	/// players transition into the habituation-scaled supernova afterlife echo.
-	/// </summary>
-	public static bool IsCutOff(uint id) => false;
+	internal static byte Microphone(uint id) => States.TryGetValue(id, out var state) ? state.Mic : (byte)0;
+
+	public static bool IsCutOff(uint id) => !IsCreditsScene(QSBSceneManager.CurrentScene)
+		&& States.TryGetValue(id, out var state) && state.CutOff && !state.Credits;
+
+	internal static bool Interference(uint id) => States.TryGetValue(id, out var state)
+		&& !state.Credits && (state.SupernovaGhost ? state.DeathBurstStrength > 0f
+			: state.SupernovaStrength > .4f || state.BlackHoleStrength > .5f || state.WhiteHoleStrength > .5f);
 
 	/// <summary>
 	/// Evaluates a voice path. Both host and receiver execute the same logic on synced state.
@@ -353,6 +359,18 @@ public class RadioEnvironment : MonoBehaviour, IAddComponentOnStart
 			};
 		}
 
+		if (QSBSceneManager.CurrentScene == OWScene.EyeOfTheUniverse)
+		{
+			if (privateChannel && !(CompanionSession.IsCompanion(sender) && CompanionSession.IsCompanion(listener))) return blocked;
+			var finale = TriggerSync.WorldObjects.QSBInflationTrigger.Current;
+			return new RadioPath
+			{
+				Allowed = true,
+				Dream = finale?.Cinematic == true,
+				Gain = finale?.VoiceGain ?? 1f
+			};
+		}
+
 		var inRewind = senderState.MemoryRewindStrength > 0.01f || effectiveListener.MemoryRewindStrength > 0.01f;
 		var isDead = senderState.Dead || effectiveListener.Dead || senderState.SupernovaGhost || effectiveListener.SupernovaGhost;
 
@@ -376,7 +394,7 @@ public class RadioEnvironment : MonoBehaviour, IAddComponentOnStart
 
 		var route = RadioRouting.Route(
 			CompanionSession.CanContact(sender, listener),
-			false, // Supernova transitions to afterlife echo instead of hard cutoff.
+			senderState.CutOff || listenerState.CutOff || effectiveListener.CutOff,
 			privateChannel,
 			privateChannel && CompanionSession.IsCompanion(sender) && CompanionSession.IsCompanion(listener),
 			senderState.Helmet || senderState.InShip || inRewind,
@@ -553,6 +571,11 @@ public class RadioEnvironment : MonoBehaviour, IAddComponentOnStart
 
 	private static void TickLoopAndSupernova()
 	{
+		if (_sceneLoading)
+		{
+			return;
+		}
+
 		var loop = TimeLoop.GetLoopCount();
 		if (_lastLoop != int.MinValue && loop != _lastLoop)
 		{
@@ -707,7 +730,7 @@ public class RadioEnvironment : MonoBehaviour, IAddComponentOnStart
 
 	private static RadioState BuildLocalState()
 	{
-		var state = new RadioState { Valid = true };
+		var state = new RadioState { Valid = true, Mic = HelmetRadioManager.MicrophoneState };
 		var scene = QSBSceneManager.CurrentScene;
 		if (IsCreditsScene(scene))
 		{
@@ -731,6 +754,7 @@ public class RadioEnvironment : MonoBehaviour, IAddComponentOnStart
 		state.Bramble = PlayerState.InBrambleDimension() || (player != null && player.IsInBramble);
 		state.GiantsDeep = PlayerState.InGiantsDeep();
 		state.Underwater = PlayerState.IsCameraUnderwater();
+		// The burst fades into quiet two-way speech until wake-up.
 		state.CutOff = false;
 		state.SupernovaGhost = _localSupernovaSwallowed;
 		state.SupernovaGhostGain = RadioHabituation.SupernovaGhostVolume();
@@ -874,8 +898,22 @@ public class RadioEnvironment : MonoBehaviour, IAddComponentOnStart
 			for (var i = 0; i < _cachedTornadoes.Length; i++)
 			{
 				var tornado = _cachedTornadoes[i];
-				if (tornado == null || !tornado.gameObject.activeInHierarchy) continue;
-				var td = Vector3.Distance(pos, tornado.transform.position);
+				if (tornado == null || tornado._tornadoRoot == null || !tornado._tornadoRoot.activeInHierarchy) continue;
+
+				float td;
+				if (tornado._bottomBone != null && tornado._topBone != null)
+				{
+					td = DistancePointToSegment(pos, tornado._bottomBone.position, tornado._topBone.position);
+				}
+				else if (tornado._midBone != null)
+				{
+					td = Vector3.Distance(pos, tornado._midBone.position);
+				}
+				else
+				{
+					continue;
+				}
+
 				if (td < TornadoInfluenceRange)
 				{
 					var tt = Mathf.InverseLerp(TornadoInfluenceRange, 22f, td);
@@ -883,6 +921,19 @@ public class RadioEnvironment : MonoBehaviour, IAddComponentOnStart
 				}
 			}
 		}
+	}
+
+	private static float DistancePointToSegment(Vector3 p, Vector3 a, Vector3 b)
+	{
+		var ab = b - a;
+		var sqrLen = ab.sqrMagnitude;
+		if (sqrLen < 1e-6f)
+		{
+			return Vector3.Distance(p, a);
+		}
+
+		var t = Mathf.Clamp01(Vector3.Dot(p - a, ab) / sqrLen);
+		return Vector3.Distance(p, a + ab * t);
 	}
 
 	/// <summary>Smooth non-linear proximity curve: 0 at outerRange, 1 at innerRange.</summary>
@@ -1147,11 +1198,14 @@ public class RadioEnvironment : MonoBehaviour, IAddComponentOnStart
 	{
 		_sceneLoading = false;
 		_postLoadRevision++;
-		var keepWakeUp = originalScene == OWScene.SolarSystem && loadScene == OWScene.SolarSystem && _localSupernovaSwallowed;
+		var keepWakeUp = originalScene == OWScene.SolarSystem
+			&& loadScene == OWScene.SolarSystem
+			&& (_localSupernovaSwallowed || _previousLoopSupernova);
 		States.Clear();
 		ServerKnown.Clear();
 		_previousLoopSupernova = keepWakeUp;
 		_localSupernovaSwallowed = false;
+		_lastLoop = TimeLoop.GetLoopCount();
 		_supernovaBurstUntil = 0f;
 		_deathBurstUntil = 0f;
 		_flashbackActive = false;
@@ -1340,7 +1394,8 @@ public class RadioEnvironment : MonoBehaviour, IAddComponentOnStart
 		Dead = m.Dead,
 		Bramble = m.Bramble,
 		GiantsDeep = m.GiantsDeep,
-		CutOff = m.CutOff,
+		Mic = m.Mic,
+		CutOff = RadioRouting.IsCutOff(m.CutOff, m.SupernovaGhost),
 		Credits = m.Credits,
 		Underwater = m.Underwater,
 		SupernovaGhost = m.SupernovaGhost,
@@ -1372,6 +1427,7 @@ public class RadioEnvironment : MonoBehaviour, IAddComponentOnStart
 		Dead = s.Dead,
 		Bramble = s.Bramble,
 		GiantsDeep = s.GiantsDeep,
+		Mic = s.Mic,
 		CutOff = s.CutOff,
 		Credits = s.Credits,
 		Underwater = s.Underwater,
@@ -1405,6 +1461,7 @@ public class RadioEnvironment : MonoBehaviour, IAddComponentOnStart
 		Dead = s.Dead,
 		Bramble = s.Bramble,
 		GiantsDeep = s.GiantsDeep,
+		Mic = s.Mic,
 		CutOff = s.CutOff,
 		Credits = s.Credits,
 		Underwater = s.Underwater,
@@ -1438,7 +1495,8 @@ public class RadioEnvironment : MonoBehaviour, IAddComponentOnStart
 		Dead = m.Dead,
 		Bramble = m.Bramble,
 		GiantsDeep = m.GiantsDeep,
-		CutOff = m.CutOff,
+		Mic = m.Mic,
+		CutOff = RadioRouting.IsCutOff(m.CutOff, m.SupernovaGhost),
 		Credits = m.Credits,
 		Underwater = m.Underwater,
 		SupernovaGhost = m.SupernovaGhost,
@@ -1469,6 +1527,7 @@ public class RadioEnvironment : MonoBehaviour, IAddComponentOnStart
 		&& a.Dead == b.Dead
 		&& a.Bramble == b.Bramble
 		&& a.GiantsDeep == b.GiantsDeep
+		&& a.Mic == b.Mic
 		&& a.CutOff == b.CutOff
 		&& a.Credits == b.Credits
 		&& a.Underwater == b.Underwater

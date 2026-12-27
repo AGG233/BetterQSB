@@ -4,6 +4,8 @@ namespace QSB.Utility.Messages;
 
 public class DebugTriggerSupernovaMessage : QSBMessage
 {
+	public override bool AllowRelay(bool fromHost) => fromHost;
+
 	public override void OnReceiveLocal() => OnReceiveRemote();
 
 	public override void OnReceiveRemote()

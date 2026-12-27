@@ -57,6 +57,8 @@ public class RequestStateResyncMessage : QSBMessage
 		if (QSBCore.IsHost)
 		{
 			new ServerStateMessage(ServerStateManager.Instance.GetServerState()) { To = From }.Send();
+			if (QSBSceneManager.CurrentScene == OWScene.SolarSystem)
+				Syncs.Occasional.OrbitalProbeLaunchMessage.SendLaunchedState(From);
 		}
 
 		new PlayerInformationMessage { To = From }.Send();

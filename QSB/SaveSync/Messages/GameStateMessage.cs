@@ -1,4 +1,4 @@
-﻿using Mirror;
+using Mirror;
 using OWML.Common;
 using QSB.Menus;
 using QSB.Messaging;
@@ -15,6 +15,7 @@ namespace QSB.SaveSync.Messages;
 public class GameStateMessage : QSBMessage
 {
 	private bool WarpedToTheEye;
+	private bool JoinCampfire;
 	private float SecondsRemainingOnWarp;
 	private bool LaunchCodesGiven;
 	private int LoopCount;
@@ -31,6 +32,7 @@ public class GameStateMessage : QSBMessage
 		To = toId;
 		var gameSave = PlayerData._currentGameSave;
 		WarpedToTheEye = gameSave.warpedToTheEye;
+		JoinCampfire = TriggerSync.WorldObjects.QSBInflationTrigger.JoinCampfireFor(toId);
 		SecondsRemainingOnWarp = gameSave.secondsRemainingOnWarp;
 		LaunchCodesGiven = PlayerData.KnowsLaunchCodes();
 		LoopCount = gameSave.loopCount;
@@ -47,17 +49,22 @@ public class GameStateMessage : QSBMessage
 	{
 		base.Serialize(writer);
 		writer.Write(WarpedToTheEye);
+		writer.Write(JoinCampfire);
 		writer.Write(SecondsRemainingOnWarp);
 		writer.Write(LaunchCodesGiven);
 		writer.Write(LoopCount);
 
-		writer.Write(KnownFrequencies);
+		writer.Write(KnownFrequencies ?? new bool[0]);
 
-		writer.Write(KnownSignals.Count);
-		foreach (var (name, discovered) in KnownSignals)
+		var signalsCount = KnownSignals?.Count ?? 0;
+		writer.Write(signalsCount);
+		if (KnownSignals != null)
 		{
-			writer.Write(name);
-			writer.Write(discovered);
+			foreach (var (name, discovered) in KnownSignals)
+			{
+				writer.Write(name);
+				writer.Write(discovered);
+			}
 		}
 
 		writer.Write(ReducedFrights);
@@ -71,6 +78,7 @@ public class GameStateMessage : QSBMessage
 	{
 		base.Deserialize(reader);
 		WarpedToTheEye = reader.Read<bool>();
+		JoinCampfire = reader.Read<bool>();
 		SecondsRemainingOnWarp = reader.Read<float>();
 		LaunchCodesGiven = reader.Read<bool>();
 		LoopCount = reader.Read<int>();
@@ -78,12 +86,16 @@ public class GameStateMessage : QSBMessage
 		KnownFrequencies = reader.Read<bool[]>();
 
 		var signalsLength = reader.Read<int>();
+		if (signalsLength < 0 || signalsLength > 10000)
+		{
+			throw new System.IO.InvalidDataException($"Invalid KnownSignals length: {signalsLength}");
+		}
 		KnownSignals = new Dictionary<int, bool>(signalsLength);
 		for (var i = 0; i < signalsLength; i++)
 		{
 			var key = reader.Read<int>();
 			var value = reader.Read<bool>();
-			KnownSignals.Add(key, value);
+			KnownSignals[key] = value;
 		}
 
 		ReducedFrights = reader.Read<bool>();
@@ -92,6 +104,8 @@ public class GameStateMessage : QSBMessage
 		PlayerPosition = reader.ReadVector3();
 		PlayerRotation = reader.ReadQuaternion();
 	}
+
+	public override bool AllowRelay(bool fromHost) => fromHost;
 
 	public override void OnReceiveRemote()
 	{
@@ -105,8 +119,8 @@ public class GameStateMessage : QSBMessage
 
 		var gameSave = PlayerData._currentGameSave;
 		gameSave.loopCount = LoopCount;
-		gameSave.knownFrequencies = KnownFrequencies;
-		gameSave.knownSignals = KnownSignals;
+		gameSave.knownFrequencies = KnownFrequencies ?? gameSave.knownFrequencies;
+		gameSave.knownSignals = KnownSignals ?? gameSave.knownSignals;
 		gameSave.warpedToTheEye = WarpedToTheEye;
 		gameSave.secondsRemainingOnWarp = SecondsRemainingOnWarp;
 
@@ -121,6 +135,7 @@ public class GameStateMessage : QSBMessage
 
 		PlayerData.SaveCurrentGame();
 
-		MenuManager.Instance.LoadGame(WarpedToTheEye);
+		EyeOfTheUniverse.MultiplayerFinale.CampfireArrival.Admission.Begin(JoinCampfire);
+		MenuManager.Instance.LoadGame(WarpedToTheEye || JoinCampfire);
 	}
 }

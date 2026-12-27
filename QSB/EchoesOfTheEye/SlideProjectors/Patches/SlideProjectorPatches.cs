@@ -36,31 +36,45 @@ public class SlideProjectorPatches : QSBPatch
 
 	[HarmonyPrefix]
 	[HarmonyPatch(nameof(SlideProjector.NextSlide))]
-	public static void NextSlide(SlideProjector __instance)
+	public static void NextSlidePrefix(SlideProjector __instance, out int __state)
 	{
-		if (Remote)
+		__state = __instance._slideItem != null ? __instance._slideItem.slidesContainer.slideIndex : -1;
+	}
+
+	[HarmonyPostfix]
+	[HarmonyPatch(nameof(SlideProjector.NextSlide))]
+	public static void NextSlidePostfix(SlideProjector __instance, int __state)
+	{
+		if (Remote || !QSBWorldSync.AllObjectsReady || __instance._slideItem == null)
 		{
 			return;
 		}
-		if (!QSBWorldSync.AllObjectsReady)
+		var newIndex = __instance._slideItem.slidesContainer.slideIndex;
+		if (newIndex != __state)
 		{
-			return;
+			__instance.GetWorldObject<QSBSlideProjector>().SendMessage(new SetSlideIndexMessage(newIndex, true, true));
 		}
-		__instance.GetWorldObject<QSBSlideProjector>().SendMessage(new NextSlideMessage());
 	}
 
 	[HarmonyPrefix]
 	[HarmonyPatch(nameof(SlideProjector.PreviousSlide))]
-	public static void PreviousSlide(SlideProjector __instance)
+	public static void PreviousSlidePrefix(SlideProjector __instance, out int __state)
 	{
-		if (Remote)
+		__state = __instance._slideItem != null ? __instance._slideItem.slidesContainer.slideIndex : -1;
+	}
+
+	[HarmonyPostfix]
+	[HarmonyPatch(nameof(SlideProjector.PreviousSlide))]
+	public static void PreviousSlidePostfix(SlideProjector __instance, int __state)
+	{
+		if (Remote || !QSBWorldSync.AllObjectsReady || __instance._slideItem == null)
 		{
 			return;
 		}
-		if (!QSBWorldSync.AllObjectsReady)
+		var newIndex = __instance._slideItem.slidesContainer.slideIndex;
+		if (newIndex != __state)
 		{
-			return;
+			__instance.GetWorldObject<QSBSlideProjector>().SendMessage(new SetSlideIndexMessage(newIndex, false, true));
 		}
-		__instance.GetWorldObject<QSBSlideProjector>().SendMessage(new PreviousSlideMessage());
 	}
 }

@@ -5,6 +5,7 @@ namespace QSB.TravelJournal;
 // Client -> host. Every handler derives the author from conn.identity.netId.
 public struct JournalHello : NetworkMessage
 {
+	public string ResumeToken;
 	public string JourneyId;
 	public int Protocol;
 }

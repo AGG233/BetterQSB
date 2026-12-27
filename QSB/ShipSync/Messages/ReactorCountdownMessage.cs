@@ -6,6 +6,7 @@ namespace QSB.ShipSync.Messages;
 public class ReactorCountdownMessage : QSBMessage<float>
 {
 	public ReactorCountdownMessage(float countdown) : base(countdown) { }
+	public override bool AllowRelay(bool fromHost) => fromHost;
 
 	public override void OnReceiveRemote()
 	{

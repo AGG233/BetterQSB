@@ -14,7 +14,22 @@ internal static class OWUITheme
 	{
 		"Noto Sans CJK SC", "Noto Sans SC", "Source Han Sans SC",
 		"WenQuanYi Micro Hei", "WenQuanYi Zen Hei", "Microsoft YaHei",
-		"SimHei", "PingFang SC", "Arial Unicode MS", "Arial"
+		"SimHei", "PingFang SC", "Noto Sans CJK JP", "Yu Gothic", "Meiryo",
+		"Noto Sans CJK KR", "Malgun Gothic", "Arial Unicode MS", "Arial"
+	};
+
+	private static readonly string[] KrFallbackFonts =
+	{
+		"Malgun Gothic", "Noto Sans CJK KR", "Noto Sans KR",
+		"Apple SD Gothic Neo", "NanumGothic", "Noto Sans CJK SC",
+		"Microsoft YaHei", "Arial Unicode MS", "Arial"
+	};
+
+	private static readonly string[] JpFallbackFonts =
+	{
+		"Yu Gothic", "Meiryo", "Noto Sans CJK JP", "Noto Sans JP",
+		"Hiragino Sans", "Noto Sans CJK SC", "Microsoft YaHei",
+		"Arial Unicode MS", "Arial"
 	};
 
 	private static bool _cachedFromManager;
@@ -24,6 +39,8 @@ internal static class OWUITheme
 	private static Font _cachedKrFont;
 	private static Font _cachedRuFont;
 	private static Font _cachedOsCjkFont;
+	private static Font _cachedOsKrFont;
+	private static Font _cachedOsJpFont;
 	private static float _cachedLineSpacing = 1f;
 
 	// Outer Wilds authentic palette (overridden by live UIStyleManager when present).
@@ -251,35 +268,58 @@ internal static class OWUITheme
 
 		if (ContainsHangul(sampleText))
 		{
-			return _cachedKrFont ?? GetOrCreateOsCjkFont() ?? _cachedCnFont ?? _cachedLatinFont;
+			return TryGetFontForLanguage(TextTranslation.Language.KOREAN, true)
+				?? _cachedKrFont
+				?? TryGetFontForLanguage(TextTranslation.Language.KOREAN, false)
+				?? GetOrCreateOsKrFont()
+				?? GetOrCreateOsCjkFont()
+				?? _cachedCnFont
+				?? _cachedLatinFont;
 		}
 		if (ContainsKana(sampleText))
 		{
-			return _cachedJpFont ?? _cachedCnFont ?? GetOrCreateOsCjkFont() ?? _cachedLatinFont;
+			return TryGetFontForLanguage(TextTranslation.Language.JAPANESE, true)
+				?? _cachedJpFont
+				?? TryGetFontForLanguage(TextTranslation.Language.JAPANESE, false)
+				?? GetOrCreateOsJpFont()
+				?? GetOrCreateOsCjkFont()
+				?? _cachedCnFont
+				?? _cachedLatinFont;
 		}
 		if (ContainsCjk(sampleText))
 		{
-			if (language == TextTranslation.Language.JAPANESE && _cachedJpFont != null)
+			if (language == TextTranslation.Language.JAPANESE)
 			{
-				return _cachedJpFont;
-			}
-			if (language == TextTranslation.Language.KOREAN && _cachedKrFont != null)
-			{
-				return _cachedKrFont;
-			}
-			if (language == TextTranslation.Language.CHINESE_SIMPLE)
-			{
-				var translatedFont = TryGetTranslationFont(true) ?? TryGetTranslationFont(false);
-				if (translatedFont != null)
+				var jpFont = TryGetFontForLanguage(TextTranslation.Language.JAPANESE, true)
+					?? _cachedJpFont
+					?? TryGetFontForLanguage(TextTranslation.Language.JAPANESE, false);
+				if (jpFont != null)
 				{
-					return translatedFont;
+					return jpFont;
 				}
 			}
-			return _cachedCnFont ?? GetOrCreateOsCjkFont() ?? TryGetTranslationFont(true) ?? _cachedLatinFont;
+			if (language == TextTranslation.Language.KOREAN)
+			{
+				var krFont = TryGetFontForLanguage(TextTranslation.Language.KOREAN, true)
+					?? _cachedKrFont
+					?? TryGetFontForLanguage(TextTranslation.Language.KOREAN, false);
+				if (krFont != null)
+				{
+					return krFont;
+				}
+			}
+			return TryGetFontForLanguage(TextTranslation.Language.CHINESE_SIMPLE, true)
+				?? TryGetFontForLanguage(TextTranslation.Language.CHINESE_SIMPLE, false)
+				?? _cachedCnFont
+				?? GetOrCreateOsCjkFont()
+				?? _cachedLatinFont;
 		}
 		if (ContainsCyrillic(sampleText))
 		{
-			return _cachedRuFont ?? _cachedLatinFont ?? TryGetTranslationFont(false);
+			return TryGetFontForLanguage(TextTranslation.Language.RUSSIAN, true)
+				?? _cachedRuFont
+				?? TryGetFontForLanguage(TextTranslation.Language.RUSSIAN, false)
+				?? _cachedLatinFont;
 		}
 
 		switch (language)
@@ -287,12 +327,14 @@ internal static class OWUITheme
 			case TextTranslation.Language.CHINESE_SIMPLE:
 				return TryGetTranslationFont(true) ?? _cachedCnFont ?? GetOrCreateOsCjkFont() ?? _cachedLatinFont;
 			case TextTranslation.Language.JAPANESE:
-				return _cachedJpFont ?? TryGetTranslationFont(true) ?? _cachedCnFont ?? GetOrCreateOsCjkFont() ?? _cachedLatinFont;
+				return _cachedJpFont ?? TryGetTranslationFont(true) ?? GetOrCreateOsJpFont() ?? _cachedCnFont ?? GetOrCreateOsCjkFont() ?? _cachedLatinFont;
 			case TextTranslation.Language.KOREAN:
-				return _cachedKrFont ?? TryGetTranslationFont(true) ?? GetOrCreateOsCjkFont() ?? _cachedCnFont ?? _cachedLatinFont;
+				return _cachedKrFont ?? TryGetTranslationFont(true) ?? GetOrCreateOsKrFont() ?? GetOrCreateOsCjkFont() ?? _cachedCnFont ?? _cachedLatinFont;
 			case TextTranslation.Language.RUSSIAN:
 			case TextTranslation.Language.POLISH:
 				return _cachedRuFont ?? TryGetTranslationFont(false) ?? _cachedLatinFont;
+			case TextTranslation.Language.TURKISH:
+				return TryGetTranslationFont(true) ?? TryGetTranslationFont(false) ?? _cachedLatinFont;
 		}
 
 		try
@@ -330,6 +372,31 @@ internal static class OWUITheme
 		}
 	}
 
+	private static Font TryGetFontForLanguage(TextTranslation.Language lang, bool dynamicFont)
+	{
+		try
+		{
+			var translation = TextTranslation.Get();
+			if (translation == null)
+			{
+				return null;
+			}
+
+			var index = (int)lang;
+			var fonts = dynamicFont ? translation.m_dynamicFonts : translation.m_fonts;
+			if (fonts == null || index < 0 || index >= fonts.Length)
+			{
+				return null;
+			}
+
+			return fonts[index];
+		}
+		catch
+		{
+			return null;
+		}
+	}
+
 	private static Font GetOrCreateOsCjkFont()
 	{
 		if (_cachedOsCjkFont != null)
@@ -346,6 +413,42 @@ internal static class OWUITheme
 			_cachedOsCjkFont = null;
 		}
 		return _cachedOsCjkFont;
+	}
+
+	private static Font GetOrCreateOsKrFont()
+	{
+		if (_cachedOsKrFont != null)
+		{
+			return _cachedOsKrFont;
+		}
+
+		try
+		{
+			_cachedOsKrFont = Font.CreateDynamicFontFromOSFont(KrFallbackFonts, 22);
+		}
+		catch
+		{
+			_cachedOsKrFont = null;
+		}
+		return _cachedOsKrFont;
+	}
+
+	private static Font GetOrCreateOsJpFont()
+	{
+		if (_cachedOsJpFont != null)
+		{
+			return _cachedOsJpFont;
+		}
+
+		try
+		{
+			_cachedOsJpFont = Font.CreateDynamicFontFromOSFont(JpFallbackFonts, 22);
+		}
+		catch
+		{
+			_cachedOsJpFont = null;
+		}
+		return _cachedOsJpFont;
 	}
 
 	public static bool ContainsCjk(string text)

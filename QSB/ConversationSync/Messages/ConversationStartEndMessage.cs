@@ -27,15 +27,22 @@ public class ConversationStartEndMessage : QSBWorldObjectMessage<QSBCharacterDia
 
 	private void ApplyConversation()
 	{
+		var player = QSBPlayerManager.GetPlayer(Data.playerId);
 		if (Data.start)
 		{
-			QSBPlayerManager.GetPlayer(Data.playerId).CurrentCharacterDialogueTree = WorldObject;
+			if (player != null)
+			{
+				player.CurrentCharacterDialogueTree = WorldObject;
+			}
 			WorldObject.AttachedObject.GetInteractVolume().DisableInteraction();
 			WorldObject.AttachedObject.RaiseEvent(nameof(CharacterDialogueTree.OnStartConversation));
 		}
 		else
 		{
-			QSBPlayerManager.GetPlayer(Data.playerId).CurrentCharacterDialogueTree = null;
+			if (player != null)
+			{
+				player.CurrentCharacterDialogueTree = null;
+			}
 			WorldObject.AttachedObject.GetInteractVolume().EnableInteraction();
 			WorldObject.AttachedObject.RaiseEvent(nameof(CharacterDialogueTree.OnEndConversation));
 		}

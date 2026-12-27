@@ -13,6 +13,8 @@ public abstract class QSBNetworkBehaviour : NetworkBehaviour
 	private double _lastSendTime;
 	private byte[] _lastKnownData;
 
+	public void ForceSend() => _lastSendTime = 0;
+
 	public override void OnStartClient()
 	{
 		DontDestroyOnLoad(gameObject);

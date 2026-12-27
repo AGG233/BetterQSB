@@ -1,5 +1,6 @@
 ﻿using HarmonyLib;
 using QSB.Patches;
+using QSB.Spectate;
 using UnityEngine;
 
 namespace QSB.DeathSync.Patches;
@@ -39,6 +40,13 @@ public class MapPatches : QSBPatch
 		__instance._activeCam.enabled = false;
 		__instance._mapCamera.enabled = true;
 		__instance._gridRenderer.enabled = false;
+		if (SpectateManager.IsSpectateSwitch(__instance._mapCamera))
+		{
+			// Resume the same map without restarting its reveal or resetting pan/zoom.
+			__instance._isMapMode = true;
+			return false;
+		}
+
 		__instance._targetTransform = null;
 		__instance._lockedToTargetTransform = false;
 		__instance._position = RespawnOnDeath.Instance.DeathPositionWorld - Locator.GetCenterOfTheUniverse().GetStaticReferenceFrame().GetPosition();
@@ -69,6 +77,7 @@ public class MapPatches : QSBPatch
 		MapController __instance
 	)
 	{
+		if (!__instance._isMapMode) return false;
 		__instance._lockTimer = Mathf.Min(__instance._lockTimer + Time.deltaTime, __instance._lockOnMoveLength);
 		__instance._revealTimer = Mathf.Min(__instance._revealTimer + Time.deltaTime, __instance._revealLength);
 

@@ -30,6 +30,8 @@ public class EyeProxyMoonStateChangeMessage : QSBWorldObjectMessage<QSBEyeProxyQ
 		Angle = reader.Read<float>();
 	}
 
+	public override bool AllowRelay(bool fromHost) => fromHost;
+
 	public override void OnReceiveRemote()
 	{
 		WorldObject.AttachedObject._moonStateRoot.SetActive(Active);

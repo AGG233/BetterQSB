@@ -17,7 +17,9 @@ public class QuantumObjectPatches : QSBPatch
 
 	[HarmonyPrefix]
 	[HarmonyPatch(nameof(QuantumObject.OnSwitchActiveCamera))]
-	public static bool OnSwitchActiveCamera(OWCamera __0) => !SpectateManager.IsSpectateSwitch(__0);
+	public static bool OnSwitchActiveCamera(QuantumObject __instance, OWCamera __0) =>
+		!SpectateManager.IsSpectateSwitch(__0)
+		&& !(QSBWorldSync.AllObjectsReady && QuantumManager.IsVisibleToOtherPlayers(__instance));
 
 	[HarmonyPrefix]
 	[HarmonyPatch(nameof(QuantumObject.IsLockedByPlayerContact))]
@@ -38,11 +40,12 @@ public class QuantumObjectPatches : QSBPatch
 	[HarmonyPatch(nameof(QuantumObject.SetIsQuantum))]
 	public static void SetIsQuantum(QuantumObject __instance)
 	{
-		if (QSBWorldSync.AllObjectsReady)
+		if (!Remote && QSBWorldSync.AllObjectsReady
+			&& __instance.TryGetWorldObject<IQSBQuantumObject>(out var worldObject))
 		{
 			// non-owners should still be able to set it quantum
 			// ie the eye reibeck building if a non owner walks over to it
-			__instance.GetWorldObject<IQSBQuantumObject>().SendMessage(new SetIsQuantumMessage(__instance.IsQuantum()));
+			worldObject.SendMessage(new SetIsQuantumMessage(__instance.IsQuantum()));
 		}
 	}
 
@@ -64,12 +67,11 @@ public class QuantumObjectPatches : QSBPatch
 	[HarmonyPatch(nameof(QuantumObject.IsLockedByProbeSnapshot))]
 	public static bool IsLockedByProbeSnapshot(QuantumObject __instance, ref bool __result)
 	{
-		if (!QSBWorldSync.AllObjectsReady)
+		if (!QSBWorldSync.AllObjectsReady || !__instance.TryGetWorldObject<IQSBQuantumObject>(out var worldObject))
 		{
 			return true;
 		}
 
-		var worldObject = __instance.GetWorldObject<IQSBQuantumObject>();
 		// TODO: this should just be equal to _visibleinprobesnapshot. check if theyre in sync and just go back to using that like we did before
 		var visibleToProbePlayers = worldObject.GetVisibleToProbePlayers();
 		__result = visibleToProbePlayers.Any(x => !x.IsDeadOrAwaitingRespawn);

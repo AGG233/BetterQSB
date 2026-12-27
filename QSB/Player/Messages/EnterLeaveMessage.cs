@@ -10,12 +10,14 @@ using QSB.WorldSync;
 namespace QSB.Player.Messages;
 
 /// <summary>
-/// todo SendInitialState
+/// PlayerInformationMessage supplies moon and attachment state on join.
 /// </summary>
 public class EnterLeaveMessage : QSBMessage<EnterLeaveType>
 {
 	static EnterLeaveMessage()
 	{
+		GlobalMessenger<OWRigidbody>.AddListener("AttachPlayerToPoint", _ => Handler(EnterLeaveType.Attach));
+		GlobalMessenger.AddListener("DetachPlayerFromPoint", () => Handler(EnterLeaveType.Detach));
 		GlobalMessenger.AddListener(OWEvents.PlayerEnterQuantumMoon, () => Handler(EnterLeaveType.EnterMoon));
 		GlobalMessenger.AddListener(OWEvents.PlayerExitQuantumMoon, () => Handler(EnterLeaveType.ExitMoon));
 		GlobalMessenger.AddListener(OWEvents.EnterShip, () => Handler(EnterLeaveType.EnterShip));
@@ -51,20 +53,28 @@ public class EnterLeaveMessage : QSBMessage<EnterLeaveType>
 		ObjectId = reader.Read<int>();
 	}
 
-	public override bool ShouldReceive => QSBWorldSync.AllObjectsReady;
+	public override bool ShouldReceive => QSBWorldSync.AllObjectsReady ||
+		(Data is EnterLeaveType.Attach or EnterLeaveType.Detach or EnterLeaveType.EnterMoon or EnterLeaveType.ExitMoon
+			&& QSBPlayerManager.PlayerExists(From));
 
 	public override void OnReceiveLocal() => OnReceiveRemote();
 
 	public override void OnReceiveRemote()
 	{
 		var player = QSBPlayerManager.GetPlayer(From);
+		if (player == null) return;
 		switch (Data)
 		{
+			case EnterLeaveType.Attach:
+			case EnterLeaveType.Detach:
+				player.IsAttached = Data == EnterLeaveType.Attach;
+				break;
 			case EnterLeaveType.EnterMoon:
 				player.IsInMoon = true;
 				break;
 			case EnterLeaveType.ExitMoon:
 				player.IsInMoon = false;
+				player.IsInShrine = false;
 				break;
 			case EnterLeaveType.EnterCloak:
 				player.IsInCloak = true;

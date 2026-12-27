@@ -12,6 +12,7 @@ namespace QSB.EchoesOfTheEye.Ghosts.Messages;
 public class GhostAnimationTriggerMessage : QSBWorldObjectMessage<QSBGhostEffects, GhostAnimationType>
 {
 	public GhostAnimationTriggerMessage(GhostAnimationType type) : base(type) { }
+	public override bool AllowRelay(bool fromHost) => fromHost;
 
 	public override void OnReceiveRemote()
 	{

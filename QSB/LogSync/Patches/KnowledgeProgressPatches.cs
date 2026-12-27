@@ -27,12 +27,61 @@ public class KnowledgeProgressPatches : QSBPatch
 	private static bool IdentifySignal() => !KnowledgeProgressPolicy.SuppressLocal;
 
 	[HarmonyPrefix, HarmonyPatch(typeof(GameSave), nameof(GameSave.SetPersistentCondition))]
-	private static bool SaveCondition(string condition) => !KnowledgeProgressPolicy.SuppressCondition(condition);
+	private static bool SaveCondition(string condition) => !KnowledgeProgressPolicy.SuppressCondition(condition, persistent: true);
 
 	[HarmonyPrefix, HarmonyPatch(typeof(DialogueConditionManager), nameof(DialogueConditionManager.SetConditionState))]
-	private static bool DialogueCondition(string conditionName) => !KnowledgeProgressPolicy.SuppressCondition(conditionName);
+	private static bool DialogueCondition(string conditionName)
+	{
+		if (!KnowledgeProgressPolicy.SuppressCondition(conditionName))
+		{
+			return true;
+		}
+
+		if (KnowledgeProgressPolicy.InCompanionConversation && !KnowledgeProgressPolicy.IsSideEffectCondition(conditionName))
+		{
+			KnowledgeProgressPolicy.TrackCompanionDialogueCondition(conditionName);
+			return true;
+		}
+
+		return false;
+	}
 
 	[HarmonyPrefix, HarmonyPatch(typeof(DialogueConditionManager), nameof(DialogueConditionManager.AddCondition))]
-	private static bool AddCondition(string conditionName, bool conditionState) =>
-		!conditionState || !KnowledgeProgressPolicy.SuppressCondition(conditionName);
+	private static bool AddCondition(string conditionName, bool conditionState)
+	{
+		if (!conditionState || !KnowledgeProgressPolicy.SuppressCondition(conditionName))
+		{
+			return true;
+		}
+
+		if (KnowledgeProgressPolicy.InCompanionConversation && !KnowledgeProgressPolicy.IsSideEffectCondition(conditionName))
+		{
+			KnowledgeProgressPolicy.TrackCompanionDialogueCondition(conditionName);
+			return true;
+		}
+
+		return false;
+	}
+
+	[HarmonyPrefix, HarmonyPatch(typeof(DialogueConditionTrigger), nameof(DialogueConditionTrigger.OnEntry))]
+	private static bool DialogueConditionTrigger_OnEntry(DialogueConditionTrigger __instance) =>
+		!KnowledgeProgressPolicy.SuppressLocal || KnowledgeProgressPolicy.IsSharedWorldCondition(__instance._conditionID);
+
+	[HarmonyPrefix, HarmonyPatch(typeof(NomaiConversationManager), nameof(NomaiConversationManager.OnFinishDialogue))]
+	private static bool NomaiConversationManager_OnFinishDialogue(NomaiConversationManager __instance)
+	{
+		if (!KnowledgeProgressPolicy.SuppressLocal)
+		{
+			return true;
+		}
+
+		__instance._solanumAnimController?.EndConversation();
+		return false;
+	}
+
+	[HarmonyPrefix, HarmonyPatch(typeof(PrisonerDirector), nameof(PrisonerDirector.OnFinishDialogue))]
+	private static bool PrisonerDirector_OnFinishDialogue() => !KnowledgeProgressPolicy.SuppressLocal;
+
+	[HarmonyPrefix, HarmonyPatch(typeof(SignalscopePromptTrigger), nameof(SignalscopePromptTrigger.OnEndConversation))]
+	private static bool SignalscopePromptTrigger_OnEndConversation() => !KnowledgeProgressPolicy.SuppressLocal;
 }

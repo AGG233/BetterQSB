@@ -29,8 +29,56 @@ public class QSBSlideProjector : WorldObject<SlideProjector>
 		}
 	}
 
-	public override void SendInitialState(uint to) =>
+	public override void SendInitialState(uint to)
+	{
 		this.SendMessage(new UseSlideProjectorMessage(_user) { To = to });
+		if (AttachedObject._slideItem != null && AttachedObject._slideItem.slidesContainer.slideIndex != 0)
+		{
+			this.SendMessage(new SetSlideIndexMessage(AttachedObject._slideItem.slidesContainer.slideIndex, true, false) { To = to });
+		}
+	}
+
+	public void SetSlideIndex(int index, bool forward, bool playEffects)
+	{
+		if (AttachedObject._slideItem == null)
+		{
+			return;
+		}
+
+		var container = AttachedObject._slideItem.slidesContainer;
+		if (index < 0 || index >= container.slideCount)
+		{
+			return;
+		}
+
+		if (container.slideIndex == index)
+		{
+			return;
+		}
+
+		container.slideIndex = index;
+
+		if (container.slideIndex != index || !playEffects)
+		{
+			return;
+		}
+
+		if (AttachedObject._oneShotSource != null)
+		{
+			AttachedObject._oneShotSource.PlayOneShot(forward ? AudioType.Projector_Next : AudioType.Projector_Prev);
+		}
+
+		if (AttachedObject.IsProjectorFullyLit())
+		{
+			container.SetCurrentRead();
+			container.TryPlayMusicForCurrentSlideTransition(forward);
+		}
+
+		if (AttachedObject._gearInterface != null)
+		{
+			AttachedObject._gearInterface.AddRotation(forward ? 45f : -45f, 0f);
+		}
+	}
 
 	/// <summary>
 	/// called both locally and remotely

@@ -11,6 +11,7 @@ namespace QSB.Utility.LinkedWorldObject;
 public class RequestLinksMessage : QSBMessage
 {
 	public RequestLinksMessage() => To = 0;
+	public override bool AllowRelay(bool fromHost) => !fromHost && To == 0;
 
 	public override void OnReceiveRemote() =>
 		Delay.RunWhen(() => QSBWorldSync.AllObjectsAdded,

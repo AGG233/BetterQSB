@@ -256,9 +256,19 @@ public class ShipPatches : QSBPatch
 	}
 
 	[HarmonyPrefix]
-	[HarmonyPatch(typeof(ShipCockpitController), nameof(ShipCockpitController.EnterLandingView))]
-	public static void EnterLandingView() =>
-		new LandingCameraMessage(true).Send();
+	[HarmonyPatch(typeof(ShipCockpitController), nameof(ShipCockpitController.UpdateEnterLandingCamTransition))]
+	public static void UpdateEnterLandingCamTransition_Prefix(ShipCockpitController __instance, out bool __state) =>
+		__state = __instance != null && __instance._enteringLandingCam;
+
+	[HarmonyPostfix]
+	[HarmonyPatch(typeof(ShipCockpitController), nameof(ShipCockpitController.UpdateEnterLandingCamTransition))]
+	public static void UpdateEnterLandingCamTransition_Postfix(ShipCockpitController __instance, bool __state)
+	{
+		if (__state && __instance != null && !__instance._enteringLandingCam)
+		{
+			new LandingCameraMessage(true).Send();
+		}
+	}
 
 	[HarmonyPrefix]
 	[HarmonyPatch(typeof(ShipCockpitController), nameof(ShipCockpitController.ExitLandingView))]

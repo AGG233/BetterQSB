@@ -29,14 +29,42 @@ namespace QSBNH
 			GlobalMessenger.AddListener(OWEvents.WakeUp, OnWakeUp);
 		}
 
+		private void OnDestroy()
+		{
+			GlobalMessenger.RemoveListener(OWEvents.WakeUp, OnWakeUp);
+		}
+
 		private void OnWakeUp()
 		{
+			if (!QSBCore.IsInMultiplayer)
+			{
+				return;
+			}
+
 			// Allow time for MultiplayerHUDManager.OnWakeUp to run
 			Delay.RunNextFrame(() =>
 			{
+				if (!QSBCore.IsInMultiplayer)
+				{
+					return;
+				}
+
+				if (NewHorizons.Main.Instance == null || MultiplayerHUDManager.Instance == null)
+				{
+					return;
+				}
+
+				if (!NewHorizons.Main.BodyDict.TryGetValue(NewHorizons.Main.Instance.CurrentStarSystem, out var currentPlanets) || currentPlanets == null)
+				{
+					return;
+				}
+
+				var astroObjectToShipLog = typeof(MapModeBuilder)
+					.GetField("_astroObjectToShipLog", BindingFlags.Static | BindingFlags.NonPublic)
+					?.GetValue(null) as Dictionary<GameObject, ShipLogAstroObject>;
+
 				var triggers = new List<PlanetTrigger>();
 
-				var currentPlanets = NewHorizons.Main.BodyDict[NewHorizons.Main.Instance.CurrentStarSystem];
 				foreach (var planet in currentPlanets)
 				{
 					if (planet.Object == null)
@@ -45,33 +73,44 @@ namespace QSBNH
 					}
 
 					var nhAstro = planet.Object.GetComponent<NHAstroObject>();
+					if (nhAstro == null)
+					{
+						continue;
+					}
 
 					if (planet.Config?.ShipLog == null)
 					{
 						continue;
 					}
 
-					var _astroObjectToShipLog = (Dictionary<GameObject, ShipLogAstroObject>)typeof(MapModeBuilder)
-						.GetField("_astroObjectToShipLog", BindingFlags.Static | BindingFlags.NonPublic)
-						.GetValue(null);
-					var shipLogAstroObject = _astroObjectToShipLog[planet.Object];
+					if (astroObjectToShipLog == null || !astroObjectToShipLog.TryGetValue(planet.Object, out var shipLogAstroObject) || shipLogAstroObject == null)
+					{
+						continue;
+					}
 
 					var astroObjName = nhAstro.isVanilla
 						? Enum.GetName(typeof(AstroObject.Name), nhAstro.GetAstroObjectName())
 						: planet.Config.name;
 
-					var sprite = shipLogAstroObject._imageObj.GetComponent<Image>().sprite;
-					MultiplayerHUDManager.Instance.PlanetToSprite[astroObjName] = sprite;
+					var sprite = shipLogAstroObject._imageObj != null ? shipLogAstroObject._imageObj.GetComponent<Image>()?.sprite : null;
+					if (sprite != null && MultiplayerHUDManager.Instance.PlanetToSprite != null && !string.IsNullOrEmpty(astroObjName))
+					{
+						MultiplayerHUDManager.Instance.PlanetToSprite[astroObjName] = sprite;
+					}
 
 					if (!nhAstro.isVanilla)
 					{
-						triggers.Add(MultiplayerHUDManager.CreateTrigger(nhAstro.GetRootSector().gameObject, astroObjName));
+						var rootSector = nhAstro.GetRootSector();
+						if (rootSector != null)
+						{
+							triggers.Add(MultiplayerHUDManager.CreateTrigger(rootSector.gameObject, astroObjName));
+						}
 					}
 				}
 
 				foreach (var trigger in triggers)
 				{
-					if (!trigger._sector.ContainsOccupant(DynamicOccupant.Player))
+					if (trigger?._sector == null || !trigger._sector.ContainsOccupant(DynamicOccupant.Player))
 					{
 						continue;
 					}
@@ -99,7 +138,7 @@ namespace QSBNH
 
 		public static int[] HashAddonsForSystem(string system)
 		{
-			if (NewHorizons.Main.BodyDict.TryGetValue(system, out var bodies))
+			if (system != null && NewHorizons.Main.BodyDict.TryGetValue(system, out var bodies))
 			{
 				var addonHashes = bodies
 					.Where(x => x.Mod.ModHelper.Manifest.UniqueName != "xen.NewHorizons")
@@ -114,7 +153,7 @@ namespace QSBNH
 			}
 			else
 			{
-				return null;
+				return Array.Empty<int>();
 			}
 		}
 	}

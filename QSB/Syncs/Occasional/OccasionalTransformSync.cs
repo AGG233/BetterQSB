@@ -43,7 +43,9 @@ public class OccasionalTransformSync : UnsectoredRigidbodySync
 		_sectors = SectorManager.s_sectors
 			.Where(x => x._attachedOWRigidbody == AttachedRigidbody).ToArray();
 		_childBodies = CenterOfTheUniverse.s_rigidbodies
-			.Where(x => x._origParentBody == AttachedRigidbody).ToArray();
+			.Where(x => x._origParentBody == AttachedRigidbody
+				&& !OccasionalManager.Bodies.Any(b => b.Body == x))
+			.ToArray();
 	}
 
 	protected override void ApplyToAttached()

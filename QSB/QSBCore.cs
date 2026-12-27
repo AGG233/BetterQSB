@@ -24,6 +24,7 @@ using QSB.Inputs;
 using QSB.TriggerSync.WorldObjects;
 using QSB.Player;
 using QSB.Player.Messages;
+using QSB.Player.TransformSync;
 using QSB.Spectate;
 using QSB.UI;
 using UnityEngine;
@@ -201,7 +202,14 @@ public class QSBCore : ModBehaviour
 		}
 		else
 		{
-			SteamRerouter.ModSide.Interop.Init();
+			try
+			{
+				SteamRerouter.ModSide.Interop.Init();
+			}
+			catch (Exception ex)
+			{
+				DebugLog.ToConsole($"Warning - SteamRerouter failed to initialize: {ex}", MessageType.Warning);
+			}
 
 			DebugLog.DebugWrite($"Is steam - overriding AppID");
 			OverrideAppId();
@@ -219,15 +227,28 @@ public class QSBCore : ModBehaviour
 		// (Also, Mobius forgor to change some default Steamworks code, so sometimes these env vars aren't set at all.
 		// In this instance the overlay and achievements also don't work, but we can't fix that here.)
 
+		var instance = SteamManager.s_instance;
+		if (instance == null)
+		{
+			DebugLog.ToConsole("Warning - SteamManager.s_instance is null, skipping OverrideAppId.", MessageType.Warning);
+			return;
+		}
+
+		var wasInitialized = instance.m_bInitialized;
+
 		// reset steamworks instance
 		SteamManager.s_EverInitialized = false;
-		var instance = SteamManager.s_instance;
 		instance.m_bInitialized = false;
 		SteamManager.s_instance = null;
 
 		// Releases pointers and frees memory used by Steam to manage the current game.
 		// Does not unhook the overlay, so we dont have to worry about that :peepoHappy:
-		SteamAPI.Shutdown();
+		if (wasInitialized)
+		{
+			instance.m_GamepadTextInputDismissed?.Dispose();
+			instance.m_GamepadTextInputDismissed = null;
+			SteamAPI.Shutdown();
+		}
 
 		// Set the env vars to an AppID that everyone owns by default.
 		// from facepunch.steamworks SteamClient.cs
@@ -237,7 +258,10 @@ public class QSBCore : ModBehaviour
 		// Re-initialize Steamworks.
 		instance.InitializeOnAwake();
 
-		// TODO also reregister hook and gamepad thing or else i think that wont work
+		if (instance.m_bInitialized && instance.enabled)
+		{
+			instance.OnEnable();
+		}
 	}
 
 	public void OnDestroy()
@@ -496,6 +520,8 @@ public class QSBCore : ModBehaviour
 		QSBInflationTrigger.Current?.Tick();
 		Companion.CompanionSession.Tick();
 		CompanionCode.Update();
+		// SpectateManager handles the respawn map separately from live controls.
+		if (PlayerTransformSync.LocalInstance?.Player?.IsDead == true) return;
 		if (CompanionCode.Unlocked && Companion.CompanionSession.CanType && !Companion.CompanionSession.BlockShortcuts
 			&& PressedThisFrame(CompanionKeys.Get(Key.F7)))
 		{
@@ -504,8 +530,10 @@ public class QSBCore : ModBehaviour
 				? (Companion.CompanionSession.Enabled ? "已开启无剧透模式" : "已关闭无剧透模式")
 				: (Companion.CompanionSession.Enabled ? "Spoiler-free mode ON" : "Spoiler-free mode OFF"));
 		}
-		if (!Companion.CompanionSession.Enabled || Companion.CompanionSession.BlockShortcuts)
+		if (!Companion.CompanionSession.Enabled || Companion.CompanionSession.Modal) return;
+		if (Companion.CompanionSession.FinaleActive)
 		{
+			if (QSBInflationTrigger.Current.CanReadJournal) UpdateInvisibilityToggle();
 			return;
 		}
 

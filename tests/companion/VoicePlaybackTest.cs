@@ -156,6 +156,98 @@ class VoicePlaybackTest
 		var step = (double)typeof(VoicePlayback).GetField("_resampleStep", Private).GetValue(playback2);
 		Check(dspRate == 44100 && Math.Abs(step - (16000.0 / 44100.0)) < 1e-6,
 			"mid-stream output sample rate change rebuilds DSP");
+
+		// The new DspState must reset audio-thread scalars on first use instead of
+		// carrying the old resampler phase / filter envelopes into the new rate.
+		var resampleFrac = typeof(VoicePlayback).GetField("_resampleFrac", Private);
+		var hpPrevIn = typeof(VoicePlayback).GetField("_hpPrevIn", Private);
+		var lpState1 = typeof(VoicePlayback).GetField("_lpState1", Private);
+		var gainCur = typeof(VoicePlayback).GetField("_gainCur", Private);
+		var audioDsp = typeof(VoicePlayback).GetField("_audioDsp", Private);
+		resampleFrac.SetValue(playback2, 0.37d);
+		hpPrevIn.SetValue(playback2, 0.25f);
+		lpState1.SetValue(playback2, 0.25f);
+		gainCur.SetValue(playback2, 0.8f);
+		var onFilter2 = typeof(VoicePlayback).GetMethod("OnAudioFilterRead", Private);
+		onFilter2.Invoke(playback2, new object[] { new float[0], 1 });
+		var newState = typeof(VoicePlayback).GetField("_dspState", Private).GetValue(playback2);
+		Check(Math.Abs((double)resampleFrac.GetValue(playback2)) < 1e-12
+			&& (float)hpPrevIn.GetValue(playback2) == 0f
+			&& (float)lpState1.GetValue(playback2) == 0f
+			&& (float)gainCur.GetValue(playback2) == 0f
+			&& ReferenceEquals(audioDsp.GetValue(playback2), newState),
+			"sample rate change resets audio-thread DSP state on first use");
 		UnityEngine.AudioSettings.outputSampleRate = 48000;
+
+		// Real Opus encode -> decode + in-band FEC + native PLC + sample-rate drop rendering.
+		VoiceCodec.Reset();
+		var opusPackets = new byte[8][];
+		var pcm = new float[VoicePlayback.FrameSamples];
+		var sampleIndex = 0;
+		for (var p = 0; p < opusPackets.Length; p++)
+		{
+			for (var i = 0; i < pcm.Length; i++)
+			{
+				pcm[i] = 0.35f * (float)Math.Sin(2.0 * Math.PI * 440.0 * (sampleIndex++) / VoicePlayback.SampleRate);
+			}
+			opusPackets[p] = VoiceCodec.Encode(pcm);
+		}
+
+		var go3 = new UnityEngine.GameObject("voice3");
+		go3.AddComponent<UnityEngine.AudioSource>();
+		var playback3 = go3.AddComponent<VoicePlayback>();
+		playback3.Init(3, false);
+		playback3.SetPath(new RadioPath { Allowed = true, Credits = true, Gain = 1f }, 1f, 1f, new UnityEngine.Vector3());
+		var onFilter = typeof(VoicePlayback).GetMethod("OnAudioFilterRead", Private);
+		var stereoBlock = new float[960 * 2];
+		double energySum = 0;
+		int renderedSamples = 0;
+
+		void RenderBlocks(int count)
+		{
+			for (var b = 0; b < count; b++)
+			{
+				Array.Clear(stereoBlock, 0, stereoBlock.Length);
+				onFilter.Invoke(playback3, new object[] { stereoBlock, 2 });
+				for (var i = 0; i < stereoBlock.Length; i += 2)
+				{
+					var s = stereoBlock[i];
+					if (float.IsNaN(s) || float.IsInfinity(s) || Math.Abs(s) > 0.98f)
+						throw new Exception($"Invalid Opus rendered sample {s}");
+					energySum += s * s;
+					renderedSamples++;
+				}
+			}
+		}
+
+		playback3.Enqueue(200, opusPackets[0], 0.00f);
+		playback3.Enqueue(201, opusPackets[1], 0.02f);
+		playback3.Enqueue(202, opusPackets[2], 0.04f);
+		playback3.Enqueue(204, opusPackets[4], 0.08f); // Drop 203 -> Opus in-band FEC
+		playback3.Tick(0.08f);
+		Check(NextSequence(playback3) == 203, "real Opus frames decode in order up to gap");
+
+		RenderBlocks(2);
+		playback3.Tick(0.12f);
+		Check(NextSequence(playback3) == 205 && IncomingCount(playback3) == 0,
+			"Opus in-band FEC recovers single missing frame and decodes following frame");
+
+		playback3.Enqueue(207, opusPackets[7], 0.14f); // Drop 205 (PLC) and 206 (FEC)
+		RenderBlocks(2);
+		playback3.Tick(0.16f);
+		RenderBlocks(1);
+		playback3.Tick(0.18f);
+		RenderBlocks(2);
+		var rms = (float)Math.Sqrt(energySum / Math.Max(1, renderedSamples));
+		Check(NextSequence(playback3) == 208 && IncomingCount(playback3) == 0 && rms > 0.05f,
+			$"Opus PLC/FEC path renders continuous non-zero audio (rms={rms:F4})");
+
+		// Mid-stream output sample rate drop (48 kHz -> 22.05 kHz) must not throw during OnAudioFilterRead.
+		UnityEngine.AudioSettings.outputSampleRate = 22050;
+		playback3.Enqueue(208, opusPackets[0], 0.20f);
+		playback3.Tick(0.20f);
+		RenderBlocks(1);
+		UnityEngine.AudioSettings.outputSampleRate = 48000;
+		Check(true, "mid-stream sample rate drop renders safely via atomic DspState swap");
 	}
 }

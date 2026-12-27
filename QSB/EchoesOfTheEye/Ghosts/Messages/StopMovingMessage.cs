@@ -13,6 +13,7 @@ namespace QSB.EchoesOfTheEye.Ghosts.Messages;
 public class StopMovingMessage : QSBWorldObjectMessage<QSBGhostController, bool>
 {
 	public StopMovingMessage(bool instant) : base(instant) { }
+	public override bool AllowRelay(bool fromHost) => fromHost;
 
 	public override void OnReceiveRemote()
 	{

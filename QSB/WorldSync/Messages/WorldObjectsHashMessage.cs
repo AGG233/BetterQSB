@@ -11,6 +11,7 @@ namespace QSB.WorldSync.Messages;
 public class WorldObjectsHashMessage : QSBMessage<(string managerName, string hash, int count)>
 {
 	public WorldObjectsHashMessage(string managerName, string hash, int count) : base((managerName, hash, count)) => To = 0;
+	public override bool AllowRelay(bool fromHost) => !fromHost && To == 0;
 
 	public override void OnReceiveRemote()
 	{

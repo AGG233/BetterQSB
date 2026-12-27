@@ -100,7 +100,14 @@ public class RespawnOnDeath : MonoBehaviour
 		// dying inside a bramble dimension doesn't reliably fire the "exit bramble dimension"
 		// event, and the flag hides that player's name/map marker. we're back at timber hearth
 		// at this point, so just tell everyone.
-		Try("clear the bramble flag", () => new EnterLeaveMessage(EnterLeaveType.ExitBramble).Send());
+		Try("clear the bramble flag", () =>
+		{
+			if (PlayerState.InBrambleDimension())
+			{
+				GlobalMessenger.FireEvent(OWEvents.PlayerExitBrambleDimension);
+			}
+			new EnterLeaveMessage(EnterLeaveType.ExitBramble).Send();
+		});
 
 		Try("refill the player resources", () =>
 		{
@@ -197,6 +204,9 @@ public class RespawnOnDeath : MonoBehaviour
 			{
 				__instance._insideDream = false;
 				__instance._waitingToLightLantern = false;
+				__instance._enteringDream = false;
+				__instance._exitingDream = false;
+				__instance._closingEyes = false;
 			});
 			Try("exit the player lantern", () => __instance._playerLantern.OnExitDreamWorld());
 			Try("remove the player from dream sectors", RemovePlayerFromAllSectors);

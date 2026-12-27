@@ -7,7 +7,7 @@ using UnityEngine;
 namespace QSB.QuantumSync;
 
 /// <summary>
-/// short grace period after QSB hard-warps the player (quantum moon vortex, shrine collapse, ...).
+/// short grace period after QSB hard-warps the player (quantum moon vortex only).
 /// <para/>
 /// those warps place the player at a fixed transform. if that transform is even slightly inside
 /// geometry, the physics engine pushes the player out at high speed on the next fixed update and the
@@ -17,12 +17,17 @@ namespace QSB.QuantumSync;
 public static class QuantumWarpProtection
 {
 	private const float GraceSeconds = 1f;
+	private static int _scene;
 
 	private static float _lastWarpTime = float.NegativeInfinity;
 
-	public static bool IsProtected => Time.unscaledTime - _lastWarpTime < GraceSeconds;
+	public static bool IsProtected => _scene == QSBSceneManager.SceneRevision && Time.unscaledTime - _lastWarpTime < GraceSeconds;
 
-	public static void NotifyWarped() => _lastWarpTime = Time.unscaledTime;
+	public static void NotifyWarped()
+	{
+		_scene = QSBSceneManager.SceneRevision;
+		_lastWarpTime = Time.unscaledTime;
+	}
 
 	public static float TimeSinceWarp => Time.unscaledTime - _lastWarpTime;
 
@@ -51,15 +56,19 @@ public class QuantumWarpHighSpeedImpactPatches : QSBPatch
 {
 	public override QSBPatchTypes Type => QSBPatchTypes.OnClientConnect;
 
-	[HarmonyPrefix]
-	[HarmonyPatch(typeof(HighSpeedImpactSensor), "CheckForImpacts_New")]
-	public static bool CheckForImpacts_New(HighSpeedImpactSensor __instance) =>
-		!QuantumWarpProtection.IsProtected || !__instance.gameObject.CompareTag("Player");
+	// Preserve the raycast, impact event and velocity correction. Only clear
+	// a newly queued lethal impact from the hard-warp grace interval.
+	[HarmonyPrefix, HarmonyPatch(typeof(HighSpeedImpactSensor), "FixedUpdate")]
+	public static void Before(HighSpeedImpactSensor __instance, out bool __state) =>
+		__state = __instance._isPlayer && !__instance._dieNextUpdate && QuantumWarpProtection.IsProtected;
 
-	[HarmonyPrefix]
-	[HarmonyPatch(typeof(HighSpeedImpactSensor), "CheckForImpacts_Old")]
-	public static bool CheckForImpacts_Old(HighSpeedImpactSensor __instance) =>
-		!QuantumWarpProtection.IsProtected || !__instance.gameObject.CompareTag("Player");
+	[HarmonyPostfix, HarmonyPatch(typeof(HighSpeedImpactSensor), "FixedUpdate")]
+	public static void After(HighSpeedImpactSensor __instance, bool __state)
+	{
+		if (!__state || !__instance._dieNextUpdate) return;
+		QuantumWarpProtection.LogIgnoredImpact(__instance._impactSpeed);
+		__instance._dieNextUpdate = false;
+	}
 }
 
 /// <summary>

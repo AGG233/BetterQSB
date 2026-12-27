@@ -160,6 +160,16 @@ public class ServerMeteorPatches : QSBPatch
 		__instance.GetWorldObject<QSBFragment>()
 			.SendMessage(new FragmentIntegrityMessage(__instance._integrity));
 	}
+
+	[HarmonyPostfix]
+	[HarmonyPatch(typeof(WhiteHoleVolume), nameof(WhiteHoleVolume.FinishGrowing))]
+	public static void WhiteHoleVolume_FinishGrowing(OWRigidbody body) =>
+		MeteorManager.NotifyFragmentChanged(body);
+
+	[HarmonyPostfix]
+	[HarmonyPatch(typeof(WhiteHoleVolume), nameof(WhiteHoleVolume.MoveToAvoidBody))]
+	public static void WhiteHoleVolume_MoveToAvoidBody(OWRigidbody body) =>
+		MeteorManager.NotifyFragmentChanged(body);
 }
 
 /// <summary>
@@ -178,6 +188,11 @@ public class ClientMeteorPatches : QSBPatch
 	[HarmonyPatch(typeof(FragmentIntegrity), nameof(FragmentIntegrity.AddDamage))]
 	public static bool FragmentIntegrity_AddDamage()
 		=> false;
+
+	[HarmonyPrefix]
+	[HarmonyPatch(typeof(WhiteHoleVolume), nameof(WhiteHoleVolume.MoveToAvoidBody))]
+	public static bool WhiteHoleVolume_MoveToAvoidBody(OWRigidbody body) =>
+		body == null || !body.CompareTag("DetachedFragment");
 }
 
 /// <summary>

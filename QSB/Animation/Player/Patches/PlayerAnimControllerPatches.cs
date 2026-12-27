@@ -1,5 +1,7 @@
 ﻿using HarmonyLib;
 using QSB.Patches;
+using System;
+using UnityEngine;
 
 namespace QSB.Animation.Player.Patches;
 
@@ -17,47 +19,60 @@ public class PlayerAnimControllerPatches : QSBPatch
 
 	[HarmonyPrefix]
 	[HarmonyPatch(nameof(PlayerAnimController.OnPutOnSuit))]
-	public static bool OnPutOnSuit(PlayerAnimController __instance)
+	public static void OnPutOnSuitPrefix(PlayerAnimController __instance, out float[] __state)
 	{
-		var layerCount = __instance._animator.layerCount;
-		var layerWeights = new float[layerCount];
-		for (var i = 0; i < layerCount; i++)
-		{
-			layerWeights[i] = __instance._animator.GetLayerWeight(i);
-		}
+		__state = SnapshotLayerWeights(__instance._animator);
+	}
 
-		__instance._animator.runtimeAnimatorController = __instance._baseAnimController;
-		__instance._unsuitedGroup.SetActive(false);
-		__instance._suitedGroup.SetActive(!PlayerState.InMapView());
-
-		for (var i = 0; i < layerCount; i++)
-		{
-			__instance._animator.SetLayerWeight(i, layerWeights[i]);
-		}
-
-		return false;
+	[HarmonyPostfix]
+	[HarmonyPatch(nameof(PlayerAnimController.OnPutOnSuit))]
+	public static void OnPutOnSuitPostfix(PlayerAnimController __instance, float[] __state)
+	{
+		RestoreLayerWeights(__instance._animator, __state);
 	}
 
 	[HarmonyPrefix]
 	[HarmonyPatch(nameof(PlayerAnimController.OnRemoveSuit))]
-	public static bool OnRemoveSuit(PlayerAnimController __instance)
+	public static void OnRemoveSuitPrefix(PlayerAnimController __instance, out float[] __state)
 	{
-		var layerCount = __instance._animator.layerCount;
+		__state = SnapshotLayerWeights(__instance._animator);
+	}
+
+	[HarmonyPostfix]
+	[HarmonyPatch(nameof(PlayerAnimController.OnRemoveSuit))]
+	public static void OnRemoveSuitPostfix(PlayerAnimController __instance, float[] __state)
+	{
+		RestoreLayerWeights(__instance._animator, __state);
+	}
+
+	private static float[] SnapshotLayerWeights(Animator animator)
+	{
+		if (animator == null)
+		{
+			return null;
+		}
+
+		var layerCount = animator.layerCount;
 		var layerWeights = new float[layerCount];
 		for (var i = 0; i < layerCount; i++)
 		{
-			layerWeights[i] = __instance._animator.GetLayerWeight(i);
+			layerWeights[i] = animator.GetLayerWeight(i);
 		}
 
-		__instance._animator.runtimeAnimatorController = __instance._unsuitedAnimOverride;
-		__instance._unsuitedGroup.SetActive(!PlayerState.InMapView());
-		__instance._suitedGroup.SetActive(false);
+		return layerWeights;
+	}
 
-		for (var i = 0; i < layerCount; i++)
+	private static void RestoreLayerWeights(Animator animator, float[] layerWeights)
+	{
+		if (animator == null || layerWeights == null)
 		{
-			__instance._animator.SetLayerWeight(i, layerWeights[i]);
+			return;
 		}
 
-		return false;
+		var count = Math.Min(layerWeights.Length, animator.layerCount);
+		for (var i = 0; i < count; i++)
+		{
+			animator.SetLayerWeight(i, layerWeights[i]);
+		}
 	}
 }

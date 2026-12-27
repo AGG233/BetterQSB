@@ -10,6 +10,7 @@ using UnityEngine.InputSystem;
 using UnityEngine.PostProcessing;
 using Num=System.Numerics;
 namespace UnityEngine {
+ public static class Application { public static bool isFocused=true; }
  public class AudioListener {public bool enabled=true;} public class Object {public static T[] FindObjectsOfType<T>()=>new T[0]; public string name;public static T Instantiate<T>(T obj) where T:new()=>new T();public static void Destroy(Object o){if(o is GameObject g)g.destroyed=true;} }
  public class MonoBehaviour:Object { public GameObject gameObject; public Transform transform=>gameObject.transform; }
  public class GameObject:Object {
@@ -54,7 +55,21 @@ public class OWCamera:MonoBehaviour{public AudioListener audio=new(); public T G
  public bool renderSkybox,useFarCamera;
  public PlanetaryFogImageEffect planetaryFog;public PostProcessingBehaviour postProcessing;public PP postProcessingSettings=new PP();
 }
-public class MapController{public OWCamera _activeCam;}
+public class MapController{
+ public OWCamera _activeCam,_mapCamera;
+ public bool enabled,_isMapMode,_isObservatoryMap;
+ public void ExitMapView(){
+  if(!_isMapMode)throw new Exception("map already closed");
+  GlobalMessenger<OWCamera>.FireEvent("SwitchActiveCamera",_activeCam);
+  _mapCamera.enabled=false;_activeCam.enabled=true;
+  enabled=_isMapMode=_isObservatoryMap=false;OWInput.mode=InputMode.None;
+ }
+ public void EnterMapView(Transform target){
+  if(_isMapMode||!enabled||!_isObservatoryMap)throw new Exception("invalid map return");
+  GlobalMessenger<OWCamera>.FireEvent("SwitchActiveCamera",_mapCamera);
+  _activeCam.enabled=false;_mapCamera.enabled=_isMapMode=true;OWInput.mode=InputMode.Map;
+ }
+}
 public class DreamWorldController{public void ApplySunOverrides(){}public float _prevPlayerCameraFarPlaneDist=50000;public Color _tempSkyboxColor=Color.dream;}
 public static class Locator {
  public static OWCamera active,local; public static OWCamera GetActiveCamera()=>active; public static OWCamera GetPlayerCamera()=>local;
@@ -62,16 +77,16 @@ public static class Locator {
  public static DreamWorldController GetDreamWorldController()=>new DreamWorldController();
 }
 public static class GlobalMessenger<T> {public static int count; public static void FireEvent(string name,OWCamera c){if(!SpectateManager.IsSpectateSwitch(c)||SpectateManager.IsSpectateSwitch(new OWCamera())) throw new Exception("wrong switch guard");
- count++;Locator.active=c; Locator.map._activeCam=c;}}
-public enum InputMode {Character=1,Menu=2,KeyboardInput=4,ShipCockpit=8}
-public static class OWInput{public static InputMode mode=InputMode.Character; public static InputMode GetInputMode()=>mode;public static bool IsChangePending()=>false;public static bool IsInputMode(InputMode m)=>(m&mode)!=0;}
-public static class OWTime{public static bool IsPaused()=>false;}
+ count++;Locator.active=c; if(c!=Locator.map._mapCamera)Locator.map._activeCam=c;}}
+public enum InputMode {Character=1,Menu=2,KeyboardInput=4,ShipCockpit=8,Map=16,None=65536}
+public static class OWInput{public static InputMode mode=InputMode.Character; public static InputMode GetInputMode()=>mode;public static bool pending;public static bool IsChangePending()=>pending;public static bool IsInputMode(InputMode m)=>(m&mode)!=0;}
+public static class OWTime{public static bool paused;public static bool IsPaused()=>paused;}
 public static class PlayerState{public static bool IsAttached()=>false;public static bool dying; public static bool IsDead()=>dying; public static bool dreaming;public static bool InDreamWorld()=>dreaming;}
 public enum OWScene{SolarSystem}
 namespace OWML.Common{public enum MessageType{Warning,Info}}
 namespace QSB.Utility{public interface IAddComponentOnStart{}public static class DebugLog{public static void ToConsole(string a,OWML.Common.MessageType m){}public static void DebugWrite(string a,OWML.Common.MessageType m){}}}
 namespace QSB{
- public static class QSBSceneManager{public static Action<OWScene,OWScene> OnPreSceneLoad;}
+ public static class QSBSceneManager{public static OWScene CurrentScene=OWScene.SolarSystem;public static Action<OWScene,OWScene> OnPreSceneLoad;}
  public static class QSBCore{public static bool SpectateFollowView=true,IsInMultiplayer=true;public const Key SpectateKey=Key.B;public const int SpectateViewKey=0,SpectatePreviousKey=1,SpectateNextKey=2;}
 }
 namespace QSB.ClientServerStateSync{public enum ClientState{Alive,DeadInSolarSystem}}
@@ -84,7 +99,16 @@ namespace QSB.Player{
 }
 namespace QSB.Spectate{public class QSBSpectateInput{public static bool blocked;public static void SetSpectateInputEnabled(bool b)=>blocked=b;public const float LookSensitivity=0.15f;}}
 
-namespace QSB.Patches {public enum QSBPatchTypes{OnClientConnect} public abstract class QSBPatch{public abstract QSBPatchTypes Type{get;}}}
+namespace QSB.Patches {
+ public enum QSBPatchTypes{OnClientConnect,RespawnTime}
+ public abstract class QSBPatch{public abstract QSBPatchTypes Type{get;}}
+ public static class QSBPatchManager {
+  public static bool active;
+  public static event Action<QSBPatchTypes> OnUnpatchType;
+  public static bool IsActive(QSBPatchTypes type)=>active && type==QSBPatchTypes.RespawnTime;
+  public static void EndWait(){OnUnpatchType?.Invoke(QSBPatchTypes.RespawnTime);active=false;}
+ }
+}
 namespace HarmonyLib{public class HarmonyPatch:Attribute{public HarmonyPatch(Type t,string name){}} public class HarmonyPrefix:Attribute{}}
 public class SunLightController{
  public struct SunOverrideSettings{public float sunIntensity,ambientIntensity,sunShadowStrength;}

@@ -7,10 +7,15 @@ namespace QSB.EchoesOfTheEye.Ghosts.Messages;
 public class ChangeNodeMapMessage : QSBWorldObjectMessage<QSBGhostController, int>
 {
 	public ChangeNodeMapMessage(int nodeMapIndex) : base(nodeMapIndex) { }
+	public override bool AllowRelay(bool fromHost) => fromHost;
 
 	public override void OnReceiveRemote()
 	{
-		var nodeMap = Data.GetWorldObject<QSBGhostNodeMap>().AttachedObject;
+		var nodeMap = Data.GetWorldObject<QSBGhostNodeMap>()?.AttachedObject;
+		if (nodeMap == null || WorldObject?.AttachedObject == null)
+		{
+			return;
+		}
 
 		WorldObject.AttachedObject._nodeMap = nodeMap;
 		WorldObject.AttachedObject.transform.parent = nodeMap.transform;

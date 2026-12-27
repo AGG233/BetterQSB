@@ -38,10 +38,11 @@ public class SocketStateChangeMessage : QSBWorldObjectMessage<QSBSocketedQuantum
 		IsInitialState = reader.Remaining > 0 && reader.ReadBool();
 	}
 
+	public override bool AllowRelay(bool fromHost) => !IsInitialState || fromHost;
+
 	public override void OnReceiveRemote()
 	{
-		var host = QSBPlayerManager.PlayerList.FirstOrDefault();
-		var fromHostInitialState = IsInitialState && host != null && From == host.PlayerId;
+		var fromHostInitialState = IsInitialState && From == QSBPlayerManager.HostPlayerId;
 		if (WorldObject.ControllingPlayer != From && !fromHostInitialState)
 		{
 			DebugLog.ToConsole($"Error - Got SocketStateChangeEvent for {WorldObject.Name} from {From}, but it's currently controlled by {WorldObject.ControllingPlayer}!", MessageType.Error);

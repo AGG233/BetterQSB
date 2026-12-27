@@ -14,8 +14,10 @@ public abstract class SectoredRigidbodySync : BaseSectoredSync
 	private Vector3 _prevVelocity;
 	private Vector3 _prevAngularVelocity;
 
+	private OWRigidbody _cachedReferenceRigidbody;
 	public OWRigidbody AttachedRigidbody { get; private set; }
-	public OWRigidbody ReferenceRigidbody { get; private set; }
+	public OWRigidbody ReferenceRigidbody =>
+		ReferenceSector?.AttachedObject?.GetOWRigidbody() ?? _cachedReferenceRigidbody;
 
 	protected abstract OWRigidbody InitAttachedRigidbody();
 
@@ -33,7 +35,7 @@ public abstract class SectoredRigidbodySync : BaseSectoredSync
 		}
 
 		base.SetReferenceTransform(referenceTransform);
-		ReferenceRigidbody = ReferenceTransform ? ReferenceTransform.GetAttachedOWRigidbody() : null;
+		_cachedReferenceRigidbody = ReferenceTransform ? ReferenceTransform.GetAttachedOWRigidbody() : null;
 	}
 
 	protected override bool HasChanged() =>

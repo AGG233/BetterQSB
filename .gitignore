@@ -406,3 +406,18 @@ qsb-unityproject
 # User specific locations
 DevEnv.targets
 QSB/debugsettings.json
+
+# CI packaging output
+/dist/
+
+# Local tooling, caches, backups, and release archives
+.nuget-home/
+.dotnet-home/
+.codegraph/
+_decompiled/
+.compare/
+.install-backup/
+offline-bundle/
+/*.zip
+COMPARISON-MinRi2-fork.md
+PERFORMANCE-INVESTIGATION.md

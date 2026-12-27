@@ -333,27 +333,29 @@ internal class QSBKeyRebindingElement : MenuOption,
 			_fallbackKeyText.color = c;
 		}
 
-		// Ignore the keypress / click that triggered rebinding.
-		if (Time.frameCount <= _rebindEnteredFrame || Time.realtimeSinceStartup - _rebindEnteredTime < 0.12f)
-		{
-			return;
-		}
-
-		if (Mouse.current != null && Mouse.current.rightButton.wasPressedThisFrame)
+		// Allow Esc and Right Click to cancel immediately, even during the 0.12s bind debounce.
+		if (Gamepad.current?.buttonEast.wasPressedThisFrame == true
+			|| Mouse.current?.rightButton.wasPressedThisFrame == true)
 		{
 			CancelRebinding();
 			return;
 		}
 
 		var keyboard = Keyboard.current;
-		if (keyboard == null)
+		if (keyboard != null && keyboard.escapeKey.wasPressedThisFrame)
+		{
+			CancelRebinding();
+			return;
+		}
+
+		// Ignore the keypress / click that triggered rebinding so it isn't immediately bound.
+		if (Time.frameCount <= _rebindEnteredFrame || Time.realtimeSinceStartup - _rebindEnteredTime < 0.12f)
 		{
 			return;
 		}
 
-		if (keyboard.escapeKey.wasPressedThisFrame)
+		if (keyboard == null)
 		{
-			CancelRebinding();
 			return;
 		}
 
@@ -377,16 +379,7 @@ internal class QSBKeyRebindingElement : MenuOption,
 		}
 	}
 
-	private static bool IsBindableKey(Key key)
-	{
-		return key switch
-		{
-			Key.None or Key.Escape or Key.LeftWindows or Key.RightWindows
-				or Key.ContextMenu or Key.PrintScreen or Key.Pause
-				or Key.ScrollLock or Key.NumLock or Key.IMESelected => false,
-			_ => true
-		};
-	}
+	private static bool IsBindableKey(Key key) => CompanionKeys.IsBindableKey(key);
 
 	private void ApplyCandidateKey(Key pressed)
 	{
@@ -588,7 +581,8 @@ internal class QSBKeyRebindingElement : MenuOption,
 
 	private void OnPointerUpInKeyBinderButton(PointerEventData eventData, Selectable selectable)
 	{
-		if (_currentState == RebindElementState.Rebinding)
+		if (_currentState == RebindElementState.Rebinding
+			|| (eventData != null && eventData.button != PointerEventData.InputButton.Left))
 		{
 			return;
 		}

@@ -16,6 +16,8 @@ public class InitialStateMessage : QSBWorldObjectMessage<QSBEclipseCodeControlle
 		_dialSelectedSymbols = eclipseCodeController._dials.Select(x => x.GetSymbolSelected()).ToArray();
 	}
 
+	public override bool AllowRelay(bool fromHost) => fromHost;
+
 	public override void Serialize(NetworkWriter writer)
 	{
 		base.Serialize(writer);

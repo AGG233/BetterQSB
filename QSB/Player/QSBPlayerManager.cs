@@ -29,6 +29,18 @@ public static class QSBPlayerManager
 		}
 	}
 	public static uint LocalPlayerId => LocalPlayer?.PlayerId ?? uint.MaxValue;
+	public static uint HostPlayerId
+	{
+		get
+		{
+			if (Mirror.NetworkServer.active)
+			{
+				var id = Mirror.NetworkServer.localConnection?.identity?.netId ?? 0;
+				if (id != 0) return id;
+			}
+			return PlayerList.FirstOrDefault()?.PlayerId ?? 0;
+		}
+	}
 
 	/// <summary>
 	/// called right after player is added

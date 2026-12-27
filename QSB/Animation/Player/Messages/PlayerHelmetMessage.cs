@@ -28,16 +28,21 @@ public class PlayerHelmetMessage : QSBMessage<bool>
 	public override void OnReceiveRemote()
 	{
 		var player = QSBPlayerManager.GetPlayer(From);
+		if (player == null)
+		{
+			return;
+		}
+
 		var animator = player.HelmetAnimator;
 		if (Data)
 		{
-			animator.PutOnHelmet();
-			player.AudioController.PlayWearHelmet();
+			animator?.PutOnHelmet();
+			player.AudioController?.PlayWearHelmet();
 		}
 		else
 		{
-			animator.RemoveHelmet();
-			player.AudioController.PlayRemoveHelmet();
+			animator?.RemoveHelmet();
+			player.AudioController?.PlayRemoveHelmet();
 		}
 	}
 }

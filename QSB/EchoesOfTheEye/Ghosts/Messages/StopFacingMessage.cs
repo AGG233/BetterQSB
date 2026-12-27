@@ -10,6 +10,8 @@ namespace QSB.EchoesOfTheEye.Ghosts.Messages;
 
 public class StopFacingMessage : QSBWorldObjectMessage<QSBGhostController>
 {
+	public override bool AllowRelay(bool fromHost) => fromHost;
+
 	public override void OnReceiveRemote()
 	{
 		WorldObject.StopFacing(true);

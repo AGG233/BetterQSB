@@ -31,6 +31,8 @@ public class QuantumOwnershipMessage : QSBWorldObjectMessage<IQSBQuantumObject, 
 		ForceTakeover = reader.Remaining > 0 && reader.ReadBool();
 	}
 
+	public override bool AllowRelay(bool fromHost) => fromHost || Data == 0 || Data == From;
+
 	public override bool ShouldReceive
 	{
 		get
@@ -72,8 +74,7 @@ public class QuantumOwnershipMessage : QSBWorldObjectMessage<IQSBQuantumObject, 
 				}
 				// The host may also force a release when the owner left or the
 				// object was disabled, which is the only non-owner release.
-				var hostPlayer = QSBPlayerManager.PlayerList.FirstOrDefault();
-				return ForceTakeover && hostPlayer != null && From == hostPlayer.PlayerId;
+				return ForceTakeover && From == QSBPlayerManager.HostPlayerId;
 			}
 
 			if (WorldObject.ControllingPlayer == 0)
@@ -81,8 +82,7 @@ public class QuantumOwnershipMessage : QSBWorldObjectMessage<IQSBQuantumObject, 
 				return true;
 			}
 
-			var host = QSBPlayerManager.PlayerList.FirstOrDefault();
-			return ForceTakeover && host != null && From == host.PlayerId;
+			return ForceTakeover && From == QSBPlayerManager.HostPlayerId;
 		}
 	}
 

@@ -42,6 +42,7 @@ public partial class PlayerInfo
 	internal bool IsDeadOrAwaitingRespawn => IsDead || State == ClientState.DeadInSolarSystem;
 	public bool IsReady { get; set; }
 	public bool IsInMoon { get; set; }
+	internal bool IsAttached { get; set; }
 	public bool IsInShrine { get; set; }
 	public bool IsInEyeShuttle { get; set; }
 	public bool IsInShip { get; set; }
@@ -87,6 +88,7 @@ public partial class PlayerInfo
 		IsDead = default;
 		IsReady = default;
 		IsInMoon = default;
+		IsAttached = false;
 		IsInShrine = default;
 		IsInEyeShuttle = default;
 		IsInShip = default;
@@ -129,17 +131,12 @@ public partial class PlayerInfo
 
 	public void UpdateStatesFromObjects()
 	{
-		if (Locator.GetFlashlight() == null || Locator.GetPlayerBody() == null)
-		{
-			FlashlightActive = false;
-			SuitedUp = false;
-		}
-		else
-		{
-			FlashlightActive = Locator.GetFlashlight()._flashlightOn;
-			SuitedUp = Locator.GetPlayerBody().GetComponent<PlayerSpacesuit>().IsWearingSuit()
-				|| QSBSceneManager.CurrentScene == OWScene.EyeOfTheUniverse;
-		}
+		var flashlight = Locator.GetFlashlight();
+		FlashlightActive = flashlight != null && flashlight._flashlightOn;
+
+		var suit = Locator.GetPlayerSuit();
+		SuitedUp = (suit != null && suit.IsWearingSuit())
+			|| QSBSceneManager.CurrentScene == OWScene.EyeOfTheUniverse;
 
 		new PlayerInformationMessage().Send();
 	}
@@ -281,6 +278,9 @@ public partial class PlayerInfo
 	public void Die()
 	{
 		IsDead = true;
+		IsInMoon = false;
+		IsAttached = false;
+		IsInShrine = false;
 		HideMinimapMarker();
 		QuantumManager.OnRemoveProbeSnapshot(this);
 		RefreshVisibility(1);

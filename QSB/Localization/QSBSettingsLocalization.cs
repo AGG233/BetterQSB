@@ -152,7 +152,7 @@ public static class QSBSettingsLocalization
 			}
 
 			var chineseTable = GetOrCreateLanguageTable(table, TextTranslation.Language.CHINESE_SIMPLE);
-			var fallbackEnglishTable = GetOrCreateLanguageTable(table, TextTranslation.Language.UNKNOWN);
+			var fallbackEnglishTable = GetOrCreateLanguageTable(table, TextTranslation.Language.ENGLISH);
 
 			foreach (var pair in ConfigPairs)
 			{
@@ -182,6 +182,7 @@ public static class QSBSettingsLocalization
 			foreach (var pair in OptionPairs)
 			{
 				chineseTable[pair.English] = pair.Chinese;
+				fallbackEnglishTable[pair.Chinese] = pair.English;
 			}
 		}
 		catch (Exception ex)
@@ -272,11 +273,6 @@ public static class QSBSettingsLocalization
 					}
 				}
 
-				if (tooltipField == null)
-				{
-					continue;
-				}
-
 				var options = menu.GetComponentsInChildren<MenuOption>(true);
 				for (var o = 0; o < options.Length; o++)
 				{
@@ -285,10 +281,14 @@ public static class QSBSettingsLocalization
 					{
 						continue;
 					}
-					if (tooltipField.GetValue(opt) is string tip && TryTranslate(tip, toChinese, out var translatedTip))
+					if (tooltipField != null
+						&& tooltipField.GetValue(opt) is string tip
+						&& TryTranslate(tip, toChinese, out var translatedTip))
 					{
 						tooltipField.SetValue(opt, translatedTip);
 					}
+
+					RefreshSelectorOptions(opt, toChinese);
 				}
 			}
 		}
@@ -296,6 +296,68 @@ public static class QSBSettingsLocalization
 		{
 			DebugLog.DebugWrite($"QSBSettingsLocalization: failed to refresh active menus: {ex.Message}", MessageType.Warning);
 		}
+	}
+
+	private static void RefreshSelectorOptions(MenuOption opt, bool toChinese)
+	{
+		var optionsListField = FindField(opt.GetType(), "_optionsList");
+		if (optionsListField?.GetValue(opt) is not string[] optionsList || optionsList.Length == 0)
+		{
+			return;
+		}
+
+		var changed = false;
+		for (var k = 0; k < optionsList.Length; k++)
+		{
+			if (TryTranslate(optionsList[k], toChinese, out var translatedOption))
+			{
+				optionsList[k] = translatedOption;
+				changed = true;
+			}
+		}
+
+		var displayTextField = FindField(opt.GetType(), "_displayText");
+		if (displayTextField?.GetValue(opt) is not Text displayText || displayText == null)
+		{
+			return;
+		}
+
+		var valueField = FindField(opt.GetType(), "_value");
+		if (valueField?.GetValue(opt) is int selectedIndex
+			&& selectedIndex >= 0
+			&& selectedIndex < optionsList.Length)
+		{
+			if (displayText.text != optionsList[selectedIndex])
+			{
+				displayText.text = optionsList[selectedIndex];
+				changed = true;
+			}
+		}
+		else if (TryTranslate(displayText.text, toChinese, out var translatedDisplay))
+		{
+			displayText.text = translatedDisplay;
+			changed = true;
+		}
+
+		if (changed)
+		{
+			OWUIFactory.RefreshTextFont(displayText);
+		}
+	}
+
+	private static FieldInfo FindField(Type type, string fieldName)
+	{
+		const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public | BindingFlags.DeclaredOnly;
+		while (type != null)
+		{
+			var field = type.GetField(fieldName, flags);
+			if (field != null)
+			{
+				return field;
+			}
+			type = type.BaseType;
+		}
+		return null;
 	}
 
 	private static bool TryTranslate(string text, bool toChinese, out string translated)

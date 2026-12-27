@@ -15,6 +15,9 @@ public abstract class QSBMessage
 	/// </summary>
 	public uint To = uint.MaxValue;
 
+	// Called on the server after replacing From with the connection identity.
+	public virtual bool AllowRelay(bool fromHost) => true;
+
 	/// <summary>
 	/// call the base method when overriding
 	/// </summary>

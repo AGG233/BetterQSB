@@ -1,7 +1,10 @@
-﻿using System;
+using System;
+using System.Linq;
 using GhostEnums;
 using QSB.EchoesOfTheEye.Ghosts;
 using QSB.EchoesOfTheEye.Ghosts.WorldObjects;
+using QSB.Player;
+using QSB.Utility;
 using UnityEngine;
 
 public class QSBPartyHouseAction : QSBGhostAction
@@ -44,11 +47,48 @@ public class QSBPartyHouseAction : QSBGhostAction
 		this._allowChasePlayer = false;
 	}
 
+	private GhostPlayer GetTargetPlayer()
+	{
+		if (IsValidTarget(_data.interestedPlayer))
+		{
+			return _data.interestedPlayer;
+		}
+
+		return _data.ActivePlayers
+			.Where(IsValidTarget)
+			.OrderBy(x => x.playerLocation.distance)
+			.FirstOrDefault();
+	}
+
+	private static bool IsValidTarget(GhostPlayer target)
+	{
+		if (target == null)
+		{
+			return false;
+		}
+
+		var player = target.player;
+		if (player == null || !QSBPlayerManager.PlayerList.Contains(player))
+		{
+			return false;
+		}
+
+		return !player.IsDeadOrAwaitingRespawn
+			&& player.InDreamWorld
+			&& player.ActiveDreamLantern != null
+			&& player.Body != null
+			&& player.Camera != null;
+	}
+
 	public void AllowChasePlayer()
 	{
 		this._allowChasePlayer = true;
 		this._controller.SetLanternConcealed(true, true);
-		this._controller.FacePlayer(_data.interestedPlayer.player, TurnSpeed.MEDIUM);
+		var target = GetTargetPlayer();
+		if (target != null)
+		{
+			this._controller.FacePlayer(target.player, TurnSpeed.MEDIUM);
+		}
 		this._effects.SetMovementStyle(GhostEffects.MovementStyle.Stalk);
 	}
 
@@ -88,9 +128,13 @@ public class QSBPartyHouseAction : QSBGhostAction
 			bool isIlluminatedByPlayer = this._data.IsIlluminatedByAnyPlayer;
 			if ((this._waitingToLookAtPlayer && Time.time > this._lookAtPlayerTime) || isIlluminatedByPlayer)
 			{
-				this._controller.FacePlayer(_data.interestedPlayer.player, isIlluminatedByPlayer ? TurnSpeed.SLOW : this._lookSpeed);
+				var target = GetTargetPlayer();
+				if (target != null)
+				{
+					this._controller.FacePlayer(target.player, isIlluminatedByPlayer ? TurnSpeed.SLOW : this._lookSpeed);
+					this._lookingAtPlayer = true;
+				}
 				this._waitingToLookAtPlayer = false;
-				this._lookingAtPlayer = true;
 			}
 		}
 		return true;
@@ -98,18 +142,22 @@ public class QSBPartyHouseAction : QSBGhostAction
 
 	public override void FixedUpdate_Action()
 	{
-		if (_data.interestedPlayer == null)
+		if (!this._allowChasePlayer)
 		{
 			return;
 		}
 
-		if (this._allowChasePlayer)
+		var target = GetTargetPlayer();
+		if (target == null)
 		{
-			if (this._controller.AttachedObject.GetNodeMap().CheckLocalPointInBounds(this._data.interestedPlayer.playerLocation.localPosition))
-			{
-				this._controller.PathfindToLocalPosition(this._data.interestedPlayer.playerLocation.localPosition, MoveType.SEARCH);
-			}
-			this._controller.FaceLocalPosition(this._data.interestedPlayer.playerLocation.localPosition, TurnSpeed.MEDIUM);
+			return;
 		}
+
+		var localPosition = target.playerLocation.localPosition;
+		if (this._controller.AttachedObject.GetNodeMap().CheckLocalPointInBounds(localPosition))
+		{
+			this._controller.PathfindToLocalPosition(localPosition, MoveType.SEARCH);
+		}
+		this._controller.FaceLocalPosition(localPosition, TurnSpeed.MEDIUM);
 	}
 }

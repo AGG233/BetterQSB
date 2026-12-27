@@ -21,6 +21,7 @@ public class PlayerInformationMessage : QSBMessage
 	private ClientState ClientState;
 	private float FieldOfView;
 	private bool IsInShip;
+	private bool IsInMoon, IsInShrine, IsAttached;
 	private string CurrentPlanet;
 	private string SkinType;
 	private string JetpackType;
@@ -35,8 +36,9 @@ public class PlayerInformationMessage : QSBMessage
 		PlayerName = player.Name;
 		IsReady = player.IsReady;
 		FlashlightActive = player.FlashlightActive;
-		SuitedUp = player.SuitedUp;
-		HelmetOn = Locator.GetPlayerSuit() != null && Locator.GetPlayerSuit().IsWearingHelmet();
+		var suit = Locator.GetPlayerSuit();
+		SuitedUp = suit != null && suit.IsWearingSuit();
+		HelmetOn = suit != null && suit.IsWearingHelmet();
 		LocalProbeLauncherEquipped = player.LocalProbeLauncherEquipped;
 		SignalscopeEquipped = player.SignalscopeEquipped;
 		TranslatorEquipped = player.TranslatorEquipped;
@@ -44,6 +46,10 @@ public class PlayerInformationMessage : QSBMessage
 		ClientState = player.State;
 		FieldOfView = PlayerData.GetGraphicSettings().fieldOfView;
 		IsInShip = player.IsInShip;
+		var moon = QSBSceneManager.CurrentScene == OWScene.SolarSystem ? Locator.GetQuantumMoon() : null;
+		IsInMoon = moon != null && moon._isPlayerInside && !player.IsDeadOrAwaitingRespawn;
+		IsInShrine = IsInMoon && moon.IsPlayerInsideShrine();
+		IsAttached = PlayerState.IsAttached();
 		CurrentPlanet = player.HUDBox == null ? "__UNKNOWN__" : player.HUDBox.CurrentPlanet;
 		SkinType = QSBCore.SkinVariation;
 		JetpackType = QSBCore.JetpackVariation;
@@ -78,6 +84,9 @@ public class PlayerInformationMessage : QSBMessage
 		{
 			SleepPose.Write(writer);
 		}
+		writer.Write(IsInMoon);
+		writer.Write(IsInShrine);
+		writer.Write(IsAttached);
 	}
 
 	public override void Deserialize(NetworkReader reader)
@@ -103,6 +112,9 @@ public class PlayerInformationMessage : QSBMessage
 		InDreamWorld = reader.Remaining > 0 && reader.Read<bool>();
 		AssignedSimulationLanternId = reader.Remaining >= 4 ? reader.Read<int>() : -1;
 		SleepPose = InDreamWorld ? DreamSleepPose.Read(reader) : default;
+		IsInMoon = reader.Remaining > 0 && reader.Read<bool>();
+		IsInShrine = reader.Remaining > 0 && reader.Read<bool>();
+		IsAttached = reader.Remaining > 0 && reader.Read<bool>();
 	}
 
 	public override void OnReceiveRemote()
@@ -112,6 +124,7 @@ public class PlayerInformationMessage : QSBMessage
 		{
 			var player = QSBPlayerManager.GetPlayer(From);
 			player.Name = PlayerName;
+			player.HudMarker?.UpdateLabel(PlayerName);
 			player.IsReady = IsReady;
 			player.FlashlightActive = FlashlightActive && !IsInvisible;
 			player.SuitedUp = SuitedUp;
@@ -124,6 +137,9 @@ public class PlayerInformationMessage : QSBMessage
 
 			player.SetInvisible(IsInvisible);
 			player.SyncRemoteState(ClientState);
+			player.IsInMoon = IsInMoon && !player.IsDeadOrAwaitingRespawn;
+			player.IsInShrine = player.IsInMoon && IsInShrine;
+			player.IsAttached = IsAttached && !player.IsDeadOrAwaitingRespawn;
 			if (InDreamWorld)
 			{
 				player.RestoreRemoteDream(AssignedSimulationLanternId, SleepPose, false);

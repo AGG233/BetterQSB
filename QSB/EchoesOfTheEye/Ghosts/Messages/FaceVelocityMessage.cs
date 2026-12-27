@@ -6,6 +6,8 @@ namespace QSB.EchoesOfTheEye.Ghosts.Messages;
 
 public class FaceVelocityMessage : QSBWorldObjectMessage<QSBGhostController>
 {
+	public override bool AllowRelay(bool fromHost) => fromHost;
+
 	public override void OnReceiveRemote()
 	{
 		if (QSBCore.IsHost)

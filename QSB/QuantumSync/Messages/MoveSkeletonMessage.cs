@@ -7,5 +7,12 @@ public class MoveSkeletonMessage : QSBWorldObjectMessage<QSBQuantumSkeletonTower
 {
 	public MoveSkeletonMessage(int index) : base(index) { }
 
-	public override void OnReceiveRemote() => WorldObject.MoveSkeleton(Data);
+	public override void OnReceiveRemote()
+	{
+		if (WorldObject == null || WorldObject.ControllingPlayer != From)
+		{
+			return;
+		}
+		WorldObject.MoveSkeleton(Data);
+	}
 }

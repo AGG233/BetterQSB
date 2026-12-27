@@ -10,6 +10,7 @@ public class PathfindLocalPositionMessage : QSBWorldObjectMessage<QSBGhostContro
 {
 	public PathfindLocalPositionMessage(Vector3 localPosition, float speed, float acceleration) :
 		base((localPosition, speed, acceleration)) { }
+	public override bool AllowRelay(bool fromHost) => fromHost;
 
 	public override void OnReceiveRemote()
 	{

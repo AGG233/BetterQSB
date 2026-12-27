@@ -10,6 +10,7 @@ namespace QSB.EchoesOfTheEye.Ghosts.Messages;
 public class PathfindNodeMessage : QSBWorldObjectMessage<QSBGhostController, (int mapId, int nodeIndex, float speed, float acceleration)>
 {
 	public PathfindNodeMessage(GhostNode node, float speed, float acceleration) : base(Process(node, speed, acceleration)) { }
+	public override bool AllowRelay(bool fromHost) => fromHost;
 
 	private static (int mapId, int nodeIndex, float speed, float acceleration) Process(GhostNode node, float speed, float acceleration)
 	{
@@ -19,7 +20,13 @@ public class PathfindNodeMessage : QSBWorldObjectMessage<QSBGhostController, (in
 		ret.acceleration = acceleration;
 
 		var nodeMaps = QSBWorldSync.GetWorldObjects<QSBGhostNodeMap>();
-		var owner = nodeMaps.First(x => x.AttachedObject._nodes.Contains(node));
+		var owner = nodeMaps.FirstOrDefault(x => x?.AttachedObject?._nodes != null && x.AttachedObject._nodes.Contains(node));
+		if (owner == null)
+		{
+			ret.mapId = -1;
+			ret.nodeId = -1;
+			return ret;
+		}
 
 		ret.mapId = owner.ObjectId;
 		ret.nodeId = Array.IndexOf(owner.AttachedObject._nodes, node);
@@ -35,8 +42,19 @@ public class PathfindNodeMessage : QSBWorldObjectMessage<QSBGhostController, (in
 			return;
 		}
 
+		if (Data.mapId < 0)
+		{
+			return;
+		}
+
 		var map = Data.mapId.GetWorldObject<QSBGhostNodeMap>();
-		var node = map.AttachedObject._nodes[Data.nodeIndex];
+		var nodes = map?.AttachedObject?._nodes;
+		if (nodes == null || Data.nodeIndex < 0 || Data.nodeIndex >= nodes.Length)
+		{
+			return;
+		}
+
+		var node = nodes[Data.nodeIndex];
 
 		WorldObject.PathfindToNode(node, Data.speed, Data.acceleration, true);
 	}

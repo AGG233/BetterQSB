@@ -18,6 +18,8 @@ public class PlayerKickMessage : QSBMessage<string>
 	public PlayerKickMessage(uint playerId, string reason) : base(reason) =>
 		PlayerId = playerId;
 
+	public override bool AllowRelay(bool fromHost) => fromHost;
+
 	public override void Serialize(NetworkWriter writer)
 	{
 		base.Serialize(writer);

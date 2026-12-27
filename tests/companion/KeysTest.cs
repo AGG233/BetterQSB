@@ -1,20 +1,19 @@
 using System;
+using System.Linq;
 using QSB.Inputs;
 using UnityEngine.InputSystem;
 
-namespace UnityEngine.InputSystem
-{
-	public enum Key
-	{
-		None,
-		A, B, C, D, E, F, G, H, I, J, K, L, M, N, O, P, Q, R, S, T, U, V, W, X, Y, Z,
-		Escape, LeftArrow, RightArrow, CapsLock, LeftAlt, F7, F8, F9
-	}
-}
-
 class KeysTest
 {
-	const string Defaults = "V,B,H,T,LeftArrow,RightArrow,N,G,R,CapsLock,LeftAlt,F7,F8,F9";
+	static readonly string Defaults = string.Join(",", Enumerable.Range(0, CompanionKeys.Count)
+		.Select(i => CompanionKeys.DefaultAt(i).ToString()));
+
+	static string WithKey(int index, string key)
+	{
+		var slots = Defaults.Split(',');
+		slots[index] = key;
+		return string.Join(",", slots);
+	}
 
 	static void Check(bool ok, string name)
 	{
@@ -22,21 +21,46 @@ class KeysTest
 		Console.WriteLine("PASS " + name);
 	}
 
+	static bool AllUnique()
+	{
+		return Enumerable.Range(0, CompanionKeys.Count)
+			.Select(CompanionKeys.GetAt)
+			.Distinct()
+			.Count() == CompanionKeys.Count;
+	}
+
 	static void Main()
 	{
+		Check(CompanionKeys.ConfigurePartial("V,B,H,T,LeftArrow,RightArrow,N,G,R,CapsLock,LeftAlt,F7,F8,F9"), "migrate 14-key legacy bindings");
+		Check(CompanionKeys.GetAt(14) == Key.F10 && AllUnique(), "14-key migration appends F10 without conflicts");
+		Check(!CompanionKeys.ConfigurePartial("C,Y,M,C,Y,M,Invalid,C,Y,M,C,Y,M,C"),
+			"14-key legacy list with only reserved/invalid keys is rejected");
+		Check(!CompanionKeys.ConfigurePartial("Bad1,Bad2,Bad3,Bad4,Bad5,Bad6,Bad7,Bad8,Bad9,Bad10,Bad11,Bad12,Bad13,Bad14"),
+			"14-key completely corrupt list is rejected before appending F10");
+		Check(!CompanionKeys.ConfigurePartial("Bad1,Bad2,Bad3,Bad4,Bad5,Bad6,C,Bad8,Bad9,Bad10,Bad11,Bad12,Bad13,Bad14"),
+			"14-key list with only reserved key in journal slot is rejected");
+		Check(CompanionKeys.ConfigurePartial("F10,B,H,T,LeftArrow,RightArrow,N,G,R,CapsLock,LeftAlt,F7,F8,F9") && AllUnique(),
+			"14-key list conflicting with F10 migrates uniquely");
 		Check(CompanionKeys.Configure(Defaults), "default bindings accepted");
 		Check(CompanionKeys.Get(Key.N) == Key.N && CompanionKeys.Get(Key.V) == Key.V, "default mappings applied");
 		Check(!CompanionKeys.Configure("V,B,H,T,LeftArrow,RightArrow,N,G,R,CapsLock,LeftAlt,F7,F8"), "wrong count rejected");
-		Check(!CompanionKeys.Configure("V,V,H,T,LeftArrow,RightArrow,N,G,R,CapsLock,LeftAlt,F7,F8,F9"), "duplicates rejected");
-		Check(!CompanionKeys.Configure("V,B,H,T,LeftArrow,RightArrow,N,G,R,CapsLock,LeftAlt,F7,F8,Bogus"), "unknown key rejected");
-		Check(!CompanionKeys.Configure("C,B,H,T,LeftArrow,RightArrow,N,G,R,CapsLock,LeftAlt,F7,F8,F9"),
+		foreach (var invalid in new[] { "B", "Bogus", "99999", "-1", "None", "Escape", "LeftWindows", "PrintScreen" })
+			Check(!CompanionKeys.Configure(WithKey(0, invalid)), "reject invalid full-length mapping " + invalid);
+		Check(!CompanionKeys.IsBindableKey(Key.None) && !CompanionKeys.IsBindableKey(Key.Escape)
+			&& !CompanionKeys.IsBindableKey(Key.LeftWindows) && !CompanionKeys.IsBindableKey(Key.RightWindows)
+			&& !CompanionKeys.IsBindableKey(Key.ContextMenu) && !CompanionKeys.IsBindableKey(Key.PrintScreen)
+			&& !CompanionKeys.IsBindableKey(Key.Pause) && !CompanionKeys.IsBindableKey(Key.ScrollLock)
+			&& !CompanionKeys.IsBindableKey(Key.NumLock) && !CompanionKeys.IsBindableKey(Key.IMESelected)
+			&& CompanionKeys.IsBindableKey(Key.V) && CompanionKeys.IsBindableKey(Key.CapsLock),
+			"IsBindableKey blocks forbidden system keys");
+		Check(!CompanionKeys.Configure("C,B,H,T,LeftArrow,RightArrow,N,G,R,CapsLock,LeftAlt,F7,F8,F9,F10"),
 			"non-journal action cannot bind a chord key");
-		Check(!CompanionKeys.Configure("V,N,H,T,LeftArrow,RightArrow,N,G,R,CapsLock,LeftAlt,F7,F8,F9"),
+		Check(!CompanionKeys.Configure("V,N,H,T,LeftArrow,RightArrow,N,G,R,CapsLock,LeftAlt,F7,F8,F9,F10"),
 			"cannot bind N to another action");
 		Check(CompanionKeys.Get(Key.V) == Key.V && CompanionKeys.Get(Key.N) == Key.N, "rejected config leaves bindings unchanged");
-		Check(CompanionKeys.Configure("V,B,H,T,LeftArrow,RightArrow,M,G,R,CapsLock,LeftAlt,F7,F8,F9") && CompanionKeys.Get(Key.N) == Key.M,
+		Check(CompanionKeys.Configure("V,B,H,T,LeftArrow,RightArrow,M,G,R,CapsLock,LeftAlt,F7,F8,F9,F10") && CompanionKeys.Get(Key.N) == Key.M,
 			"journal hotkey may still use a guarded chord key");
-		Check(CompanionKeys.Configure("A,B,H,T,LeftArrow,RightArrow,N,G,R,CapsLock,LeftAlt,F7,F8,F9") && CompanionKeys.Get(Key.V) == Key.A,
+		Check(CompanionKeys.Configure("A,B,H,T,LeftArrow,RightArrow,N,G,R,CapsLock,LeftAlt,F7,F8,F9,F10") && CompanionKeys.Get(Key.V) == Key.A,
 			"regular rebinding still works");
 
 		// Per-action rebinding (vanilla-style UI flow)
@@ -67,6 +91,33 @@ class KeysTest
 
 		res = CompanionKeys.TryRebind(0, Key.Escape, out swapped);
 		Check(res == CompanionRebindResult.RejectedInvalidKey, "Escape cannot be bound");
+
+		res = CompanionKeys.TryRebind(0, Key.LeftWindows, out swapped);
+		Check(res == CompanionRebindResult.RejectedInvalidKey, "LeftWindows cannot be bound");
+
+		// Partial legacy migration keeps valid overrides while resetting only reserved/invalid slots
+		Check(CompanionKeys.ConfigurePartial("K,B,H,T,LeftArrow,RightArrow,N,C,R,CapsLock,LeftAlt,F7,F8,F9,F10"),
+			"partial migration accepts legacy CSV with one chord-reserved non-journal slot");
+		Check(CompanionKeys.GetAt(0) == Key.K && CompanionKeys.GetAt(7) == Key.G,
+			"partial migration keeps valid override K and resets reserved slot 7 to default G");
+
+		Check(CompanionKeys.ConfigurePartial("Escape,B,H,T,LeftArrow,RightArrow,V,G,R,CapsLock,LeftAlt,F7,F8,F9,F10"),
+			"partial migration keeps valid binding when an invalid slot shares its default");
+		var repaired = CompanionKeys.GetAt(0);
+		Check(CompanionKeys.GetAt(CompanionKeys.JournalIndex) == Key.V
+			&& repaired != Key.None && CompanionKeys.IsBindableKey(repaired)
+			&& !CompanionKeys.IsChordReservedKey(repaired) && repaired != Key.V && AllUnique(),
+			"partial migration keeps journal V and repairs the invalid slot with an allowed spare key");
+		Check(Enumerable.Range(1, CompanionKeys.Count - 1)
+			.Where(i => i != CompanionKeys.JournalIndex)
+			.All(i => CompanionKeys.GetAt(i) == CompanionKeys.DefaultAt(i)),
+			"partial migration leaves unrelated valid bindings untouched");
+
+		Check(!CompanionKeys.ConfigurePartial("not,enough"), "partial migration rejects wrong slot count");
+		Check(!CompanionKeys.ConfigurePartial("Bogus,Bogus,Bogus,Bogus,Bogus,Bogus,Bogus,Bogus,Bogus,Bogus,Bogus,Bogus,Bogus,Bogus"),
+			"partial migration rejects all-invalid CSV");
+
+		CompanionKeys.ResetDefaults();
 
 		var journalAction = CompanionKeys.Actions[CompanionKeys.JournalIndex];
 		Check(!journalAction.EnglishTooltip.Contains("C / Y / M / N")

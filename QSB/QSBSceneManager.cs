@@ -8,7 +8,7 @@ namespace QSB;
 public static class QSBSceneManager
 {
 	// Also changes when reloading the same scene for a new time loop.
-	internal static int SceneRevision { get; private set; }
+	public static int SceneRevision { get; private set; }
 
 	public static OWScene CurrentScene => LoadManager.GetCurrentScene();
 

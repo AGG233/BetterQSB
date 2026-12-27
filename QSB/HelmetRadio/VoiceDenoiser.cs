@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Threading;
@@ -10,9 +11,11 @@ public enum VoiceDenoiserMode
 {
 	Off = 0,
 	Spectral = 1,
-	RnNoise = 2,
-	DeepFilterNet = 3,
-	PureVox = 4
+	GtcrnSpeexWpe = 2,
+	LocalVqeCompact = 3,
+	GtcrnAec3Wpe = 4,
+	PureVox = 5,
+	DeepFilterNet = 6
 }
 
 internal interface IVoiceDenoiser : IDisposable
@@ -21,6 +24,9 @@ internal interface IVoiceDenoiser : IDisposable
 	VoiceDenoiserMode ActiveMode { get; }
 	string ActiveBackendName { get; }
 	bool IsNative { get; }
+	bool Uses16kPipeline { get; }
+	bool UsesEchoReference { get; }
+	bool MissingOptionalDll { get; }
 	void Reset();
 
 	/// <summary>
@@ -28,14 +34,26 @@ internal interface IVoiceDenoiser : IDisposable
 	/// Returns neural VAD probability in [0, 1] when available, or -1f otherwise.
 	/// </summary>
 	float ProcessFrame48k(float[] input480, float[] output480);
+
+	/// <summary>
+	/// Processes one 160-sample (10 ms @ 16 kHz) mono frame in [-1, 1] with optional
+	/// far-end speaker reference (160 samples @ 16 kHz, may be null or zeroed).
+	/// Returns neural VAD probability in [0, 1] when available, or -1f otherwise.
+	/// </summary>
+	float ProcessFrame16k(float[] mic160, float[] ref160, float[] out160);
 }
 
 internal static class VoiceDenoiserFactory
 {
 	public const int FrameSize48k = 480;
 	public const int SampleRate48k = 48000;
+	public const int FrameSize16k = 160;
+	public const int SampleRate16k = 16000;
+	public const string DeepFilterDownloadUrl = "https://github.com/Rikorose/DeepFilterNet/releases";
 
-	public static IVoiceDenoiser Create(VoiceDenoiserMode mode)
+	public static bool HasDeepFilterDll() => ResolveNativeDllPath("deepfilter.dll") != null;
+
+	public static IVoiceDenoiser Create(VoiceDenoiserMode mode, bool offline = false)
 	{
 		switch (mode)
 		{
@@ -43,14 +61,28 @@ internal static class VoiceDenoiserFactory
 				return new PassThroughDenoiser();
 			case VoiceDenoiserMode.Spectral:
 				return new SpectralDenoiser(VoiceDenoiserMode.Spectral);
-			case VoiceDenoiserMode.RnNoise:
-				return TryCreateNative(mode, () => new RnNoiseDenoiser())
+			case VoiceDenoiserMode.GtcrnSpeexWpe:
+				return TryCreateNative(mode, () => new Composite16kDenoiser(mode, useAec3: false))
 					?? new SpectralDenoiser(mode);
-			case VoiceDenoiserMode.DeepFilterNet:
-				return TryCreateNative(mode, () => new DeepFilterNetDenoiser())
+			case VoiceDenoiserMode.LocalVqeCompact:
+				return TryCreateNative(mode, () => new LocalVqeDenoiser())
+					?? TryCreateNative(mode, () => new Composite16kDenoiser(mode, useAec3: false))
+					?? new SpectralDenoiser(mode);
+			case VoiceDenoiserMode.GtcrnAec3Wpe:
+				return TryCreateNative(mode, () => new Composite16kDenoiser(mode, useAec3: true))
+					?? TryCreateNative(mode, () => new Composite16kDenoiser(mode, useAec3: false))
 					?? new SpectralDenoiser(mode);
 			case VoiceDenoiserMode.PureVox:
 				return TryCreateNative(mode, () => new PureVoxDenoiser())
+					?? new SpectralDenoiser(mode);
+			case VoiceDenoiserMode.DeepFilterNet:
+				if (!HasDeepFilterDll())
+				{
+					var fb = TryCreateNative(mode, () => new Composite16kDenoiser(mode, useAec3: false))
+						?? new SpectralDenoiser(mode);
+					return new MissingOptionalWrapper(VoiceDenoiserMode.DeepFilterNet, "DeepFilterNet3 (Missing DLL -> Fallback)", fb);
+				}
+				return TryCreateNative(mode, () => new DeepFilterNetDenoiser(offline))
 					?? new SpectralDenoiser(mode);
 			default:
 				return new SpectralDenoiser(VoiceDenoiserMode.Spectral);
@@ -107,6 +139,25 @@ internal static class WinNativeLoader
 	[DllImport("kernel32.dll", CharSet = CharSet.Ansi, SetLastError = true, ExactSpelling = true)]
 	private static extern IntPtr GetProcAddress(IntPtr hModule, string procName);
 
+	[DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+	private static extern uint GetShortPathNameW(string lpszLongPath, System.Text.StringBuilder lpszShortPath, uint cchBuffer);
+
+	/// <summary>Converts non-ASCII Windows paths to 8.3 short paths so C fopen() in native DLLs succeeds.</summary>
+	internal static string ToShortPathOrOriginal(string path)
+	{
+		if (!IsWindows || string.IsNullOrEmpty(path)) return path;
+		try
+		{
+			var sb = new System.Text.StringBuilder(1024);
+			var len = GetShortPathNameW(path, sb, (uint)sb.Capacity);
+			if (len > 0 && len < sb.Capacity) return sb.ToString();
+		}
+		catch
+		{
+		}
+		return path;
+	}
+
 	internal static IntPtr LoadCached(string path)
 	{
 		if (!IsWindows || string.IsNullOrEmpty(path) || !File.Exists(path))
@@ -145,6 +196,9 @@ internal sealed class PassThroughDenoiser : IVoiceDenoiser
 	public VoiceDenoiserMode ActiveMode => VoiceDenoiserMode.Off;
 	public string ActiveBackendName => "Off";
 	public bool IsNative => false;
+	public bool Uses16kPipeline => false;
+	public bool UsesEchoReference => false;
+	public bool MissingOptionalDll => false;
 
 	public void Reset() { }
 
@@ -154,7 +208,42 @@ internal sealed class PassThroughDenoiser : IVoiceDenoiser
 		return -1f;
 	}
 
+	public float ProcessFrame16k(float[] mic160, float[] ref160, float[] out160)
+	{
+		Array.Copy(mic160, 0, out160, 0, VoiceDenoiserFactory.FrameSize16k);
+		return -1f;
+	}
+
 	public void Dispose() { }
+}
+
+internal sealed class MissingOptionalWrapper : IVoiceDenoiser, IVoice16kFlushable
+{
+	private readonly IVoiceDenoiser _inner;
+	private readonly VoiceDenoiserMode _requested;
+	private readonly string _backendName;
+
+	public VoiceDenoiserMode RequestedMode => _requested;
+	public VoiceDenoiserMode ActiveMode => _inner.ActiveMode;
+	public string ActiveBackendName => _backendName;
+	public bool IsNative => _inner.IsNative;
+	public bool Uses16kPipeline => _inner.Uses16kPipeline;
+	public bool UsesEchoReference => _inner.UsesEchoReference;
+	public bool MissingOptionalDll => true;
+	public int StartupDelaySamples => (_inner as IVoice16kFlushable)?.StartupDelaySamples ?? 0;
+
+	public MissingOptionalWrapper(VoiceDenoiserMode requested, string backendName, IVoiceDenoiser inner)
+	{
+		_requested = requested;
+		_backendName = backendName;
+		_inner = inner;
+	}
+
+	public void Reset() => _inner.Reset();
+	public float ProcessFrame48k(float[] input480, float[] output480) => _inner.ProcessFrame48k(input480, output480);
+	public float ProcessFrame16k(float[] mic160, float[] ref160, float[] out160) => _inner.ProcessFrame16k(mic160, ref160, out160);
+	public bool TryFlushTail160(float[] out160) => (_inner as IVoice16kFlushable)?.TryFlushTail160(out160) ?? false;
+	public void Dispose() => _inner.Dispose();
 }
 
 /// <summary>
@@ -195,6 +284,9 @@ internal sealed class SpectralDenoiser : IVoiceDenoiser
 	public VoiceDenoiserMode ActiveMode => VoiceDenoiserMode.Spectral;
 	public string ActiveBackendName => _requestedMode == VoiceDenoiserMode.Spectral ? "Spectral (C#)" : "Spectral (Fallback)";
 	public bool IsNative => false;
+	public bool Uses16kPipeline => false;
+	public bool UsesEchoReference => false;
+	public bool MissingOptionalDll => false;
 
 	public SpectralDenoiser(VoiceDenoiserMode requestedMode)
 	{
@@ -429,57 +521,376 @@ internal sealed class SpectralDenoiser : IVoiceDenoiser
 		}
 	}
 
+	public float ProcessFrame16k(float[] mic160, float[] ref160, float[] out160)
+	{
+		Array.Copy(mic160, 0, out160, 0, VoiceDenoiserFactory.FrameSize16k);
+		return -1f;
+	}
+
 	public void Dispose() { }
 }
 
-/// <summary>Native xiph/rnnoise Windows x64 DLL wrapper (48 kHz, 480 samples/frame, returns neural VAD).</summary>
-internal sealed class RnNoiseDenoiser : IVoiceDenoiser
+/// <summary>Native GTCRN (16 kHz / 256-sample hop) Windows x64 DLL wrapper.</summary>
+internal sealed class GtcrnNativeWrapper : IDisposable
 {
 	[UnmanagedFunctionPointer(CallingConvention.Cdecl)]
-	private delegate int GetFrameSizeDelegate();
-
-	[UnmanagedFunctionPointer(CallingConvention.Cdecl)]
-	private delegate IntPtr CreateDelegate(IntPtr model);
+	private delegate IntPtr CreateDelegate();
 
 	[UnmanagedFunctionPointer(CallingConvention.Cdecl)]
 	private delegate void DestroyDelegate(IntPtr state);
 
 	[UnmanagedFunctionPointer(CallingConvention.Cdecl)]
-	private delegate float ProcessFrameDelegate(IntPtr state, [Out] float[] outFrame, [In] float[] inFrame);
+	private delegate void ResetDelegate(IntPtr state);
 
-	private IntPtr _module;
+	[UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+	private delegate void ProcessDelegate(IntPtr state, [In] float[] input256, [Out] float[] output256);
+
 	private IntPtr _state;
-	private readonly CreateDelegate _create;
 	private readonly DestroyDelegate _destroy;
-	private readonly ProcessFrameDelegate _process;
-	private readonly float[] _scaledIn = new float[VoiceDenoiserFactory.FrameSize48k];
-	private readonly float[] _scaledOut = new float[VoiceDenoiserFactory.FrameSize48k];
+	private readonly ResetDelegate _reset;
+	private readonly ProcessDelegate _process;
 
-	public VoiceDenoiserMode RequestedMode => VoiceDenoiserMode.RnNoise;
-	public VoiceDenoiserMode ActiveMode => VoiceDenoiserMode.RnNoise;
-	public string ActiveBackendName => "RNNoise";
-	public bool IsNative => true;
-
-	public RnNoiseDenoiser()
+	public GtcrnNativeWrapper()
 	{
-		var path = VoiceDenoiserFactory.ResolveNativeDllPath("rnnoise.dll");
-		_module = WinNativeLoader.LoadCached(path);
-		if (_module == IntPtr.Zero) throw new DllNotFoundException("rnnoise.dll not found");
+		var path = VoiceDenoiserFactory.ResolveNativeDllPath("gtcrn.dll");
+		var module = WinNativeLoader.LoadCached(path);
+		if (module == IntPtr.Zero) throw new DllNotFoundException("gtcrn.dll not found");
+
+		var create = WinNativeLoader.GetDelegate<CreateDelegate>(module, "gtcrn_create");
+		_destroy = WinNativeLoader.GetDelegate<DestroyDelegate>(module, "gtcrn_destroy");
+		_reset = WinNativeLoader.GetDelegate<ResetDelegate>(module, "gtcrn_reset");
+		_process = WinNativeLoader.GetDelegate<ProcessDelegate>(module, "gtcrn_process");
+		if (create == null || _destroy == null || _reset == null || _process == null)
+			throw new EntryPointNotFoundException("Missing gtcrn exports");
+
+		_state = create();
+		if (_state == IntPtr.Zero) throw new InvalidOperationException("gtcrn_create returned null");
+	}
+
+	public void Reset()
+	{
+		if (_state != IntPtr.Zero) _reset?.Invoke(_state);
+	}
+
+	public void ProcessHop256(float[] in256, float[] out256)
+	{
+		if (_state == IntPtr.Zero)
+		{
+			Array.Copy(in256, 0, out256, 0, 256);
+			return;
+		}
+		_process(_state, in256, out256);
+		for (var i = 0; i < 256; i++)
+		{
+			var s = out256[i];
+			if (float.IsNaN(s) || float.IsInfinity(s)) out256[i] = 0f;
+		}
+	}
+
+	public void Dispose()
+	{
+		if (_state != IntPtr.Zero && _destroy != null)
+		{
+			_destroy(_state);
+			_state = IntPtr.Zero;
+		}
+	}
+}
+
+/// <summary>Native SpeexDSP MDF Echo Canceller (16 kHz / 160-sample frame) wrapper.</summary>
+internal sealed class SpeexAecNativeWrapper : IDisposable
+{
+	[UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+	private delegate IntPtr CreateDelegate(int frameSize, int filterLength, int sampleRate);
+
+	[UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+	private delegate void DestroyDelegate(IntPtr state);
+
+	[UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+	private delegate void ResetDelegate(IntPtr state);
+
+	[UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+	private delegate int ProcessDelegate(IntPtr state, [In] float[] mic160, [In] float[] ref160, [Out] float[] out160);
+
+	private IntPtr _state;
+	private readonly DestroyDelegate _destroy;
+	private readonly ResetDelegate _reset;
+	private readonly ProcessDelegate _process;
+
+	public SpeexAecNativeWrapper()
+	{
+		var path = VoiceDenoiserFactory.ResolveNativeDllPath("speexaec.dll");
+		var module = WinNativeLoader.LoadCached(path);
+		if (module == IntPtr.Zero) throw new DllNotFoundException("speexaec.dll not found");
+
+		var create = WinNativeLoader.GetDelegate<CreateDelegate>(module, "speexaec_create");
+		_destroy = WinNativeLoader.GetDelegate<DestroyDelegate>(module, "speexaec_destroy");
+		_reset = WinNativeLoader.GetDelegate<ResetDelegate>(module, "speexaec_reset");
+		_process = WinNativeLoader.GetDelegate<ProcessDelegate>(module, "speexaec_process");
+		if (create == null || _destroy == null || _reset == null || _process == null)
+			throw new EntryPointNotFoundException("Missing speexaec exports");
+
+		// 150 ms echo tail (2400 samples @ 16 kHz)
+		_state = create(VoiceDenoiserFactory.FrameSize16k, 2400, VoiceDenoiserFactory.SampleRate16k);
+		if (_state == IntPtr.Zero) throw new InvalidOperationException("speexaec_create returned null");
+	}
+
+	public void Reset()
+	{
+		if (_state != IntPtr.Zero) _reset?.Invoke(_state);
+	}
+
+	public void ProcessFrame160(float[] mic160, float[] ref160, float[] out160)
+	{
+		if (_state == IntPtr.Zero || _process(_state, mic160, ref160, out160) != 0)
+		{
+			Array.Copy(mic160, 0, out160, 0, VoiceDenoiserFactory.FrameSize16k);
+		}
+	}
+
+	public void Dispose()
+	{
+		if (_state != IntPtr.Zero && _destroy != null)
+		{
+			_destroy(_state);
+			_state = IntPtr.Zero;
+		}
+	}
+}
+
+/// <summary>Native Rust Sonora (WebRTC AEC3, 16 kHz / 160-sample frame) wrapper.</summary>
+internal sealed class Aec3NativeWrapper : IDisposable
+{
+	[UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+	private delegate IntPtr CreateDelegate(int sampleRate);
+
+	[UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+	private delegate void DestroyDelegate(IntPtr state);
+
+	[UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+	private delegate void ResetDelegate(IntPtr state);
+
+	[UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+	private delegate int ProcessDelegate(IntPtr state, [In] float[] mic160, [In] float[] ref160, [Out] float[] out160);
+
+	private IntPtr _state;
+	private readonly DestroyDelegate _destroy;
+	private readonly ResetDelegate _reset;
+	private readonly ProcessDelegate _process;
+
+	public Aec3NativeWrapper()
+	{
+		var path = VoiceDenoiserFactory.ResolveNativeDllPath("aec3.dll");
+		var module = WinNativeLoader.LoadCached(path);
+		if (module == IntPtr.Zero) throw new DllNotFoundException("aec3.dll not found");
+
+		var create = WinNativeLoader.GetDelegate<CreateDelegate>(module, "aec3_create");
+		_destroy = WinNativeLoader.GetDelegate<DestroyDelegate>(module, "aec3_destroy");
+		_reset = WinNativeLoader.GetDelegate<ResetDelegate>(module, "aec3_reset");
+		_process = WinNativeLoader.GetDelegate<ProcessDelegate>(module, "aec3_process_16k");
+		if (create == null || _destroy == null || _reset == null || _process == null)
+			throw new EntryPointNotFoundException("Missing aec3 exports");
+
+		_state = create(VoiceDenoiserFactory.SampleRate16k);
+		if (_state == IntPtr.Zero) throw new InvalidOperationException("aec3_create returned null");
+	}
+
+	public void Reset()
+	{
+		if (_state != IntPtr.Zero) _reset?.Invoke(_state);
+	}
+
+	public void ProcessFrame160(float[] mic160, float[] ref160, float[] out160)
+	{
+		if (_state == IntPtr.Zero || _process(_state, mic160, ref160, out160) != 0)
+		{
+			Array.Copy(mic160, 0, out160, 0, VoiceDenoiserFactory.FrameSize16k);
+		}
+	}
+
+	public void Dispose()
+	{
+		if (_state != IntPtr.Zero && _destroy != null)
+		{
+			_destroy(_state);
+			_state = IntPtr.Zero;
+		}
+	}
+}
+
+/// <summary>
+/// Adapts 160-sample (10 ms) 16 kHz frames to the 256-sample hop processors used by the
+/// native denoisers. Input is accumulated into whole hops, every hop result is queued
+/// without dropping, and frames are emitted after a fixed two-frame (20 ms) startup
+/// prebuffer. After priming the queue can never underrun, so no zero frames are
+/// inserted mid-stream and no samples are lost or duplicated.
+/// </summary>
+internal sealed class Voice16kFrameQueue
+{
+	public const int FrameSize = 160;
+	public const int HopSize = 256;
+	public const int PrebufferFrames = 2;
+	private const int InputCapacity = 512;
+	private const int OutputCapacity = 1024;
+
+	private readonly float[] _input = new float[InputCapacity];
+	private readonly float[] _output = new float[OutputCapacity];
+	private int _inputCount;
+	private int _outputCount;
+	private int _primedFrames;
+
+	public int BufferedInputSamples => _inputCount;
+	public int BufferedOutputSamples => _outputCount;
+	public bool Primed => _primedFrames >= PrebufferFrames;
+
+	public void Reset()
+	{
+		_inputCount = 0;
+		_outputCount = 0;
+		_primedFrames = 0;
+		Array.Clear(_input, 0, _input.Length);
+		Array.Clear(_output, 0, _output.Length);
+	}
+
+	public void AppendInput(float[] frame160)
+	{
+		Array.Copy(frame160, 0, _input, _inputCount, FrameSize);
+		_inputCount += FrameSize;
+	}
+
+	public bool TryReadHop(float[] hop256)
+	{
+		if (_inputCount < HopSize) return false;
+		Array.Copy(_input, 0, hop256, 0, HopSize);
+		_inputCount -= HopSize;
+		if (_inputCount > 0) Array.Copy(_input, HopSize, _input, 0, _inputCount);
+		return true;
+	}
+
+	public void AppendOutput(float[] hop256)
+	{
+		if (_outputCount + HopSize > _output.Length)
+		{
+			throw new InvalidOperationException("16 kHz output queue overflow");
+		}
+		Array.Copy(hop256, 0, _output, _outputCount, HopSize);
+		_outputCount += HopSize;
+	}
+
+	public void EmitFrame(float[] out160)
+	{
+		if (_primedFrames < PrebufferFrames)
+		{
+			_primedFrames++;
+			Array.Clear(out160, 0, FrameSize);
+			return;
+		}
+
+		if (_outputCount < FrameSize)
+		{
+			// Unreachable while the prebuffer invariant holds; never discard queued samples.
+			var copy = _outputCount;
+			if (copy > 0) Array.Copy(_output, 0, out160, 0, copy);
+			Array.Clear(out160, copy, FrameSize - copy);
+			_outputCount = 0;
+			return;
+		}
+
+		Array.Copy(_output, 0, out160, 0, FrameSize);
+		_outputCount -= FrameSize;
+		if (_outputCount > 0) Array.Copy(_output, FrameSize, _output, 0, _outputCount);
+	}
+
+	/// <summary>
+	/// End-of-stream helper: zero-pads the pending partial input hop so the tail is
+	/// processed once and identically for every native backend.
+	/// </summary>
+	public bool TryReadPaddedHop(float[] hop256)
+	{
+		if (_inputCount == 0) return false;
+		if (_inputCount < HopSize)
+		{
+			Array.Clear(_input, _inputCount, HopSize - _inputCount);
+			_inputCount = HopSize;
+		}
+		return TryReadHop(hop256);
+	}
+
+	/// <summary>
+	/// End-of-stream helper: drains one queued output frame, zero-padding only the final
+	/// partial frame. Returns false when no processed output remains.
+	/// </summary>
+	public bool TryEmitTailFrame(float[] out160)
+	{
+		if (_outputCount <= 0) return false;
+		var copy = _outputCount < FrameSize ? _outputCount : FrameSize;
+		Array.Copy(_output, 0, out160, 0, copy);
+		if (copy < FrameSize) Array.Clear(out160, copy, FrameSize - copy);
+		_outputCount -= copy;
+		if (_outputCount > 0) Array.Copy(_output, copy, _output, 0, _outputCount);
+		return true;
+	}
+}
+
+/// <summary>
+/// Plan A (GTCRN + SpeexDSP AEC + WPE) and Plan C (GTCRN + WebRTC AEC3 + WPE)
+/// composite 16 kHz processing pipeline with zero per-frame allocations.
+/// </summary>
+internal interface IVoice16kFlushable
+{
+	int StartupDelaySamples { get; }
+	bool TryFlushTail160(float[] out160);
+}
+
+internal sealed class Composite16kDenoiser : IVoiceDenoiser, IVoice16kFlushable
+{
+	private readonly VoiceDenoiserMode _requestedMode;
+	private readonly bool _useAec3;
+	private readonly GtcrnNativeWrapper _gtcrn;
+	private readonly SpeexAecNativeWrapper _speex;
+	private readonly Aec3NativeWrapper _aec3;
+	private readonly VoiceDereverbWpe _wpe = new();
+	private readonly float[] _aecOut160 = new float[VoiceDenoiserFactory.FrameSize16k];
+	private readonly float[] _zeroRef160 = new float[VoiceDenoiserFactory.FrameSize16k];
+	private readonly Voice16kFrameQueue _frameQueue = new();
+	private readonly float[] _hopIn256 = new float[256];
+	private readonly float[] _hopMid256 = new float[256];
+	private readonly float[] _hopOut256 = new float[256];
+	private bool _wpeTailDrained;
+
+	public VoiceDenoiserMode RequestedMode => _requestedMode;
+	public VoiceDenoiserMode ActiveMode => _useAec3 ? VoiceDenoiserMode.GtcrnAec3Wpe : VoiceDenoiserMode.GtcrnSpeexWpe;
+	public string ActiveBackendName { get; }
+	public bool IsNative => true;
+	public bool Uses16kPipeline => true;
+	public bool UsesEchoReference => _speex != null || _aec3 != null;
+	public bool MissingOptionalDll => false;
+
+	public Composite16kDenoiser(VoiceDenoiserMode requestedMode, bool useAec3)
+	{
+		_requestedMode = requestedMode;
+		_useAec3 = useAec3;
+		_gtcrn = new GtcrnNativeWrapper();
 
 		try
 		{
-			var getFrameSize = WinNativeLoader.GetDelegate<GetFrameSizeDelegate>(_module, "rnnoise_get_frame_size");
-			_create = WinNativeLoader.GetDelegate<CreateDelegate>(_module, "rnnoise_create");
-			_destroy = WinNativeLoader.GetDelegate<DestroyDelegate>(_module, "rnnoise_destroy");
-			_process = WinNativeLoader.GetDelegate<ProcessFrameDelegate>(_module, "rnnoise_process_frame");
-			if (getFrameSize == null || _create == null || _destroy == null || _process == null)
-				throw new EntryPointNotFoundException("Missing rnnoise exports");
-			if (getFrameSize() != VoiceDenoiserFactory.FrameSize48k)
-				throw new InvalidOperationException("Unexpected rnnoise frame size");
-
-			_state = _create(IntPtr.Zero);
-			if (_state == IntPtr.Zero)
-				throw new InvalidOperationException("rnnoise_create returned null");
+			if (useAec3)
+			{
+				_aec3 = new Aec3NativeWrapper();
+				ActiveBackendName = "WebRTC AEC3 + WPE + GTCRN";
+			}
+			else
+			{
+				try
+				{
+					_speex = new SpeexAecNativeWrapper();
+					ActiveBackendName = "SpeexAEC + WPE + GTCRN";
+				}
+				catch
+				{
+					ActiveBackendName = "WPE + GTCRN";
+				}
+			}
 		}
 		catch
 		{
@@ -490,48 +901,281 @@ internal sealed class RnNoiseDenoiser : IVoiceDenoiser
 
 	public void Reset()
 	{
-		if (_state != IntPtr.Zero && _destroy != null)
-		{
-			_destroy(_state);
-			_state = _create(IntPtr.Zero);
-		}
+		_speex?.Reset();
+		_aec3?.Reset();
+		_wpe.Reset();
+		_gtcrn?.Reset();
+		_frameQueue.Reset();
+		_wpeTailDrained = false;
 	}
 
 	public float ProcessFrame48k(float[] input480, float[] output480)
 	{
-		if (_state == IntPtr.Zero)
+		Array.Copy(input480, 0, output480, 0, VoiceDenoiserFactory.FrameSize48k);
+		return -1f;
+	}
+
+	public float ProcessFrame16k(float[] mic160, float[] ref160, float[] out160)
+	{
+		var refBuf = ref160 ?? _zeroRef160;
+		if (_aec3 != null)
 		{
-			Array.Copy(input480, 0, output480, 0, VoiceDenoiserFactory.FrameSize48k);
-			return -1f;
+			_aec3.ProcessFrame160(mic160, refBuf, _aecOut160);
+		}
+		else if (_speex != null)
+		{
+			_speex.ProcessFrame160(mic160, refBuf, _aecOut160);
+		}
+		else
+		{
+			Array.Copy(mic160, 0, _aecOut160, 0, VoiceDenoiserFactory.FrameSize16k);
 		}
 
-		for (var i = 0; i < VoiceDenoiserFactory.FrameSize48k; i++)
+		_frameQueue.AppendInput(_aecOut160);
+		while (_frameQueue.TryReadHop(_hopIn256))
 		{
-			var s = input480[i] * 32768f;
-			if (s > 32767f) s = 32767f;
-			else if (s < -32768f) s = -32768f;
-			_scaledIn[i] = s;
+			_wpe.ProcessHop256(_hopIn256, _hopMid256);
+			_gtcrn.ProcessHop256(_hopMid256, _hopOut256);
+			_frameQueue.AppendOutput(_hopOut256);
 		}
 
-		var vad = _process(_state, _scaledOut, _scaledIn);
-		const float invScale = 1f / 32768f;
-		for (var i = 0; i < VoiceDenoiserFactory.FrameSize48k; i++)
-		{
-			var s = _scaledOut[i] * invScale;
-			output480[i] = float.IsNaN(s) || float.IsInfinity(s) ? 0f : s;
-		}
+		_frameQueue.EmitFrame(out160);
 
-		return float.IsNaN(vad) ? -1f : Math.Max(0f, Math.Min(1f, vad));
+		return -1f;
+	}
+
+	public int StartupDelaySamples => Voice16kFrameQueue.PrebufferFrames * Voice16kFrameQueue.FrameSize + VoiceDereverbWpe.HopSize;
+
+	public bool TryFlushTail160(float[] out160)
+	{
+		// Emit full queued frames first; before emitting a partial zero-padded tail,
+		// process any pending real input hop, then push one final zero hop exactly once
+		// to drain the 256-sample overlap-add tail retained inside VoiceDereverbWpe.
+		if (_frameQueue.BufferedOutputSamples >= Voice16kFrameQueue.FrameSize)
+		{
+			return _frameQueue.TryEmitTailFrame(out160);
+		}
+		if (_frameQueue.TryReadPaddedHop(_hopIn256))
+		{
+			_wpe.ProcessHop256(_hopIn256, _hopMid256);
+			_gtcrn.ProcessHop256(_hopMid256, _hopOut256);
+			_frameQueue.AppendOutput(_hopOut256);
+			return _frameQueue.TryEmitTailFrame(out160);
+		}
+		if (!_wpeTailDrained)
+		{
+			_wpeTailDrained = true;
+			Array.Clear(_hopIn256, 0, _hopIn256.Length);
+			_wpe.ProcessHop256(_hopIn256, _hopMid256);
+			_gtcrn.ProcessHop256(_hopMid256, _hopOut256);
+			_frameQueue.AppendOutput(_hopOut256);
+			return _frameQueue.TryEmitTailFrame(out160);
+		}
+		return _frameQueue.TryEmitTailFrame(out160);
 	}
 
 	public void Dispose()
 	{
-		if (_state != IntPtr.Zero && _destroy != null)
+		_aec3?.Dispose();
+		_speex?.Dispose();
+		_gtcrn?.Dispose();
+	}
+}
+
+/// <summary>
+/// Plan B: LocalVQE Compact v1.2 (1.3M params F32 GGUF via static GGML CPU DLL)
+/// joint neural AEC + noise suppression + dereverberation (16 kHz / 256-sample hop).
+/// </summary>
+internal sealed class LocalVqeDenoiser : IVoiceDenoiser, IVoice16kFlushable
+{
+	[UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+	private delegate IntPtr OptionsNewDelegate();
+
+	[UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+	private delegate void OptionsFreeDelegate(IntPtr opts);
+
+	[UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+	private delegate int OptionsSetModelPathDelegate(IntPtr opts, [MarshalAs(UnmanagedType.LPStr)] string path);
+
+	[UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+	private delegate int OptionsSetThreadsDelegate(IntPtr opts, int threads);
+
+	[UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+	private delegate IntPtr NewWithOptionsDelegate(IntPtr opts);
+
+	[UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+	private delegate void FreeDelegate(IntPtr ctx);
+
+	[UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+	private delegate void ResetDelegate(IntPtr ctx);
+
+	[UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+	private delegate int ProcessFrameF32Delegate(IntPtr ctx, [In] float[] mic256, [In] float[] ref256, int hopSamples, [Out] float[] out256);
+
+	private IntPtr _ctx;
+	private readonly FreeDelegate _free;
+	private readonly ResetDelegate _reset;
+	private readonly ProcessFrameF32Delegate _process;
+	private readonly float[] _zeroRef160 = new float[VoiceDenoiserFactory.FrameSize16k];
+	private readonly float[] _refFifo = new float[512];
+	private int _refCount;
+	private readonly Voice16kFrameQueue _frameQueue = new();
+	private readonly float[] _hopMic256 = new float[256];
+	private readonly float[] _hopRef256 = new float[256];
+	private readonly float[] _hopOut256 = new float[256];
+
+	public VoiceDenoiserMode RequestedMode => VoiceDenoiserMode.LocalVqeCompact;
+	public VoiceDenoiserMode ActiveMode => VoiceDenoiserMode.LocalVqeCompact;
+	public string ActiveBackendName => "LocalVQE v1.2 (AEC+NS+Dereverb)";
+	public bool IsNative => true;
+	public bool Uses16kPipeline => true;
+	public bool UsesEchoReference => true;
+	public bool MissingOptionalDll => false;
+
+	public LocalVqeDenoiser()
+	{
+		var dllPath = VoiceDenoiserFactory.ResolveNativeDllPath("localvqe.dll");
+		var modelPath = VoiceDenoiserFactory.ResolveNativeDllPath("localvqe-v1.2-1.3M-f32.gguf");
+		var module = WinNativeLoader.LoadCached(dllPath);
+		if (module == IntPtr.Zero) throw new DllNotFoundException("localvqe.dll not found");
+		if (string.IsNullOrEmpty(modelPath)) throw new System.IO.FileNotFoundException("localvqe-v1.2-1.3M-f32.gguf not found");
+
+		var optsNew = WinNativeLoader.GetDelegate<OptionsNewDelegate>(module, "localvqe_options_new");
+		var optsFree = WinNativeLoader.GetDelegate<OptionsFreeDelegate>(module, "localvqe_options_free");
+		var optsSetPath = WinNativeLoader.GetDelegate<OptionsSetModelPathDelegate>(module, "localvqe_options_set_model_path");
+		var optsSetThreads = WinNativeLoader.GetDelegate<OptionsSetThreadsDelegate>(module, "localvqe_options_set_threads");
+		var newWithOpts = WinNativeLoader.GetDelegate<NewWithOptionsDelegate>(module, "localvqe_new_with_options");
+		_free = WinNativeLoader.GetDelegate<FreeDelegate>(module, "localvqe_free");
+		_reset = WinNativeLoader.GetDelegate<ResetDelegate>(module, "localvqe_reset");
+		_process = WinNativeLoader.GetDelegate<ProcessFrameF32Delegate>(module, "localvqe_process_frame_f32");
+		if (optsNew == null || optsFree == null || optsSetPath == null || optsSetThreads == null
+			|| newWithOpts == null || _free == null || _reset == null || _process == null)
 		{
-			_destroy(_state);
-			_state = IntPtr.Zero;
+			throw new EntryPointNotFoundException("Missing localvqe exports");
 		}
-		_module = IntPtr.Zero;
+
+		var opts = optsNew();
+		if (opts == IntPtr.Zero) throw new InvalidOperationException("localvqe_options_new returned null");
+		try
+		{
+			optsSetPath(opts, WinNativeLoader.ToShortPathOrOriginal(modelPath));
+			optsSetThreads(opts, 1);
+			_ctx = newWithOpts(opts);
+		}
+		finally
+		{
+			optsFree(opts);
+		}
+
+		if (_ctx == IntPtr.Zero) throw new InvalidOperationException("localvqe_new_with_options returned null");
+	}
+
+	public void Reset()
+	{
+		if (_ctx != IntPtr.Zero) _reset?.Invoke(_ctx);
+		_refCount = 0;
+		Array.Clear(_refFifo, 0, _refFifo.Length);
+		_frameQueue.Reset();
+	}
+
+	public float ProcessFrame48k(float[] input480, float[] output480)
+	{
+		Array.Copy(input480, 0, output480, 0, VoiceDenoiserFactory.FrameSize48k);
+		return -1f;
+	}
+
+	public float ProcessFrame16k(float[] mic160, float[] ref160, float[] out160)
+	{
+		var refBuf = ref160 ?? _zeroRef160;
+		Array.Copy(refBuf, 0, _refFifo, _refCount, VoiceDenoiserFactory.FrameSize16k);
+		_refCount += VoiceDenoiserFactory.FrameSize16k;
+		_frameQueue.AppendInput(mic160);
+
+		while (_frameQueue.TryReadHop(_hopMic256))
+		{
+			if (_refCount >= 256)
+			{
+				Array.Copy(_refFifo, 0, _hopRef256, 0, 256);
+				_refCount -= 256;
+				if (_refCount > 0) Array.Copy(_refFifo, 256, _refFifo, 0, _refCount);
+			}
+			else
+			{
+				Array.Clear(_hopRef256, 0, 256);
+			}
+
+			if (_ctx == IntPtr.Zero || _process(_ctx, _hopMic256, _hopRef256, 256, _hopOut256) != 0)
+			{
+				Array.Copy(_hopMic256, 0, _hopOut256, 0, 256);
+			}
+			else
+			{
+				for (var i = 0; i < 256; i++)
+				{
+					var s = _hopOut256[i];
+					if (float.IsNaN(s) || float.IsInfinity(s)) _hopOut256[i] = 0f;
+				}
+			}
+
+			_frameQueue.AppendOutput(_hopOut256);
+		}
+
+		_frameQueue.EmitFrame(out160);
+
+		return -1f;
+	}
+
+	public int StartupDelaySamples => Voice16kFrameQueue.PrebufferFrames * Voice16kFrameQueue.FrameSize;
+
+	public bool TryFlushTail160(float[] out160)
+	{
+		if (_frameQueue.BufferedOutputSamples >= Voice16kFrameQueue.FrameSize)
+		{
+			return _frameQueue.TryEmitTailFrame(out160);
+		}
+		if (_frameQueue.TryReadPaddedHop(_hopMic256))
+		{
+			if (_refCount >= 256)
+			{
+				Array.Copy(_refFifo, 0, _hopRef256, 0, 256);
+				_refCount -= 256;
+				if (_refCount > 0) Array.Copy(_refFifo, 256, _refFifo, 0, _refCount);
+			}
+			else if (_refCount > 0)
+			{
+				Array.Copy(_refFifo, 0, _hopRef256, 0, _refCount);
+				Array.Clear(_hopRef256, _refCount, 256 - _refCount);
+				_refCount = 0;
+			}
+			else
+			{
+				Array.Clear(_hopRef256, 0, 256);
+			}
+			if (_ctx == IntPtr.Zero || _process(_ctx, _hopMic256, _hopRef256, 256, _hopOut256) != 0)
+			{
+				Array.Copy(_hopMic256, 0, _hopOut256, 0, 256);
+			}
+			else
+			{
+				for (var i = 0; i < 256; i++)
+				{
+					var s = _hopOut256[i];
+					if (float.IsNaN(s) || float.IsInfinity(s)) _hopOut256[i] = 0f;
+				}
+			}
+			_frameQueue.AppendOutput(_hopOut256);
+			return _frameQueue.TryEmitTailFrame(out160);
+		}
+		return _frameQueue.TryEmitTailFrame(out160);
+	}
+
+	public void Dispose()
+	{
+		if (_ctx != IntPtr.Zero && _free != null)
+		{
+			_free(_ctx);
+			_ctx = IntPtr.Zero;
+		}
 	}
 }
 
@@ -563,6 +1207,9 @@ internal sealed class PureVoxDenoiser : IVoiceDenoiser
 	public VoiceDenoiserMode ActiveMode => VoiceDenoiserMode.PureVox;
 	public string ActiveBackendName => "PureVox";
 	public bool IsNative => true;
+	public bool Uses16kPipeline => false;
+	public bool UsesEchoReference => false;
+	public bool MissingOptionalDll => false;
 
 	public PureVoxDenoiser()
 	{
@@ -617,6 +1264,12 @@ internal sealed class PureVoxDenoiser : IVoiceDenoiser
 		return -1f;
 	}
 
+	public float ProcessFrame16k(float[] mic160, float[] ref160, float[] out160)
+	{
+		Array.Copy(mic160, 0, out160, 0, VoiceDenoiserFactory.FrameSize16k);
+		return -1f;
+	}
+
 	public void Dispose()
 	{
 		if (_state != IntPtr.Zero && _destroy != null)
@@ -629,7 +1282,7 @@ internal sealed class PureVoxDenoiser : IVoiceDenoiser
 }
 
 /// <summary>
-/// Process-singleton host for DeepFilterNet3 LADSPA (deepfilter.dll, mono descriptor #0, 48 kHz).
+/// Separate process-lifetime hosts for live and offline audio for DeepFilterNet3 LADSPA (deepfilter.dll, mono descriptor #0, 48 kHz).
 /// DeepFilterNet's LADSPA worker thread has no clean shutdown path, so we load and instantiate it
 /// at most once per process, never call cleanup/FreeLibrary, and isolate blocking run() calls on
 /// a dedicated managed worker thread with a bounded wait timeout so the Unity main thread cannot hang.
@@ -637,7 +1290,11 @@ internal sealed class PureVoxDenoiser : IVoiceDenoiser
 internal sealed class DeepFilterNetDenoiser : IVoiceDenoiser
 {
 	private const uint ExpectedMonoUniqueId = 7843795u;
-	private const int CallTimeoutMs = 25;
+	private const int ColdStartTimeoutMs = 120;
+	private const int SteadyCallTimeoutMs = 40;
+	private const int ResetCallTimeoutMs = 120;
+	private const int MaxConsecutiveTimeouts = 10;
+	private const long MaxStallDurationMs = 2000;
 	private const int ResetFlushFrames = 4;
 
 	[StructLayout(LayoutKind.Sequential)]
@@ -682,7 +1339,7 @@ internal sealed class DeepFilterNetDenoiser : IVoiceDenoiser
 	private sealed class DeepFilterNetHost
 	{
 		private static readonly object HostLock = new();
-		private static DeepFilterNetHost _shared;
+		private static DeepFilterNetHost _live, _offline;
 
 		private readonly object _callLock = new();
 		private readonly IntPtr _instance;
@@ -695,26 +1352,27 @@ internal sealed class DeepFilterNetDenoiser : IVoiceDenoiser
 		private GCHandle _inHandle;
 		private GCHandle _outHandle;
 		private GCHandle _ctrlHandle;
-		private readonly AutoResetEvent _workReady = new(false);
-		private readonly AutoResetEvent _workDone = new(false);
+		private readonly AutoResetEvent _workReady;
+		private readonly AutoResetEvent _workDone;
 		private readonly Thread _worker;
 		private volatile bool _stalled;
+		private volatile bool _workerFaulted;
+		private bool _hasCompletedFrame;
+		private bool _inFlight;
+		private int _consecutiveTimeouts;
+		private long _firstTimeoutTimestamp;
 
 		public bool IsStalled => _stalled;
 
-		public static DeepFilterNetHost GetOrCreate()
+		public static DeepFilterNetHost GetOrCreate(bool offline)
 		{
 			lock (HostLock)
 			{
-				if (_shared != null)
-				{
-					if (_shared._stalled)
-						throw new TimeoutException("DeepFilterNet worker previously stalled");
-					return _shared;
-				}
-
-				_shared = new DeepFilterNetHost();
-				return _shared;
+				// The native workers cannot be shut down safely. Bound their number
+				// to one per stream and never reset live DSP from an audition.
+				var host = offline ? (_offline ??= new DeepFilterNetHost()) : (_live ??= new DeepFilterNetHost());
+				if (host._stalled) throw new TimeoutException("DeepFilterNet worker previously stalled");
+				return host;
 			}
 		}
 
@@ -724,8 +1382,7 @@ internal sealed class DeepFilterNetDenoiser : IVoiceDenoiser
 			var module = WinNativeLoader.LoadCached(path);
 			if (module == IntPtr.Zero) throw new DllNotFoundException("deepfilter.dll not found");
 
-			var getDesc = WinNativeLoader.GetDelegate<LadspaDescriptorFn>(module, "ladspa_descriptor")
-				?? WinNativeLoader.GetDelegate<LadspaDescriptorFn>(module, "get_ladspa_descriptor");
+			var getDesc = WinNativeLoader.GetDelegate<LadspaDescriptorFn>(module, "ladspa_descriptor");
 			if (getDesc == null) throw new EntryPointNotFoundException("ladspa_descriptor not found");
 
 			var descriptorPtr = getDesc(0);
@@ -745,36 +1402,47 @@ internal sealed class DeepFilterNetDenoiser : IVoiceDenoiser
 				? (ActivateFn)Marshal.GetDelegateForFunctionPointer(desc.Activate, typeof(ActivateFn))
 				: null;
 
-			_inHandle = GCHandle.Alloc(_inBuf, GCHandleType.Pinned);
-			_outHandle = GCHandle.Alloc(_outBuf, GCHandleType.Pinned);
-			_ctrlHandle = GCHandle.Alloc(_controls, GCHandleType.Pinned);
-
-			_instance = instantiate(descriptorPtr, VoiceDenoiserFactory.SampleRate48k);
-			if (_instance == IntPtr.Zero)
+			try
 			{
-				_inHandle.Free();
-				_outHandle.Free();
-				_ctrlHandle.Free();
-				throw new InvalidOperationException("DeepFilterNet instantiate returned null");
+				_workReady = new AutoResetEvent(false);
+				_workDone = new AutoResetEvent(false);
+				_inHandle = GCHandle.Alloc(_inBuf, GCHandleType.Pinned);
+				_outHandle = GCHandle.Alloc(_outBuf, GCHandleType.Pinned);
+				_ctrlHandle = GCHandle.Alloc(_controls, GCHandleType.Pinned);
+
+				_instance = instantiate(descriptorPtr, VoiceDenoiserFactory.SampleRate48k);
+				if (_instance == IntPtr.Zero)
+				{
+					throw new InvalidOperationException("DeepFilterNet instantiate returned null");
+				}
+
+				connectPort(_instance, 0, _inHandle.AddrOfPinnedObject());
+				connectPort(_instance, 1, _outHandle.AddrOfPinnedObject());
+				var ctrlBase = _ctrlHandle.AddrOfPinnedObject();
+				var maxCtrl = Math.Min((int)desc.PortCount - 2, _controls.Length);
+				for (var i = 0; i < maxCtrl; i++)
+				{
+					connectPort(_instance, (uint)(2 + i), IntPtr.Add(ctrlBase, i * sizeof(float)));
+				}
+
+				activate?.Invoke(_instance);
+
+				_worker = new Thread(WorkerLoop)
+				{
+					IsBackground = true,
+					Name = "QSB-DeepFilterNet-Worker"
+				};
+				_worker.Start();
 			}
-
-			connectPort(_instance, 0, _inHandle.AddrOfPinnedObject());
-			connectPort(_instance, 1, _outHandle.AddrOfPinnedObject());
-			var ctrlBase = _ctrlHandle.AddrOfPinnedObject();
-			var maxCtrl = Math.Min((int)desc.PortCount - 2, _controls.Length);
-			for (var i = 0; i < maxCtrl; i++)
+			catch
 			{
-				connectPort(_instance, (uint)(2 + i), IntPtr.Add(ctrlBase, i * sizeof(float)));
+				if (_inHandle.IsAllocated) _inHandle.Free();
+				if (_outHandle.IsAllocated) _outHandle.Free();
+				if (_ctrlHandle.IsAllocated) _ctrlHandle.Free();
+				_workReady?.Dispose();
+				_workDone?.Dispose();
+				throw;
 			}
-
-			activate?.Invoke(_instance);
-
-			_worker = new Thread(WorkerLoop)
-			{
-				IsBackground = true,
-				Name = "QSB-DeepFilterNet-Worker"
-			};
-			_worker.Start();
 		}
 
 		private void WorkerLoop()
@@ -788,6 +1456,7 @@ internal sealed class DeepFilterNetDenoiser : IVoiceDenoiser
 				}
 				catch
 				{
+					_workerFaulted = true;
 					_stalled = true;
 				}
 				finally
@@ -797,23 +1466,76 @@ internal sealed class DeepFilterNetDenoiser : IVoiceDenoiser
 			}
 		}
 
-		public bool ProcessFrame(float[] input480, float[] output480, int timeoutMs = CallTimeoutMs)
+		private void RecordTimeout()
 		{
-			if (_stalled) return false;
-
-			lock (_callLock)
+			var now = Stopwatch.GetTimestamp();
+			if (_consecutiveTimeouts == 0)
 			{
-				if (_stalled) return false;
+				_firstTimeoutTimestamp = now;
+			}
+			_consecutiveTimeouts++;
+			var elapsedMs = (now - _firstTimeoutTimestamp) * 1000L / Stopwatch.Frequency;
+			if (_consecutiveTimeouts >= MaxConsecutiveTimeouts || elapsedMs >= MaxStallDurationMs)
+			{
+				_stalled = true;
+			}
+		}
 
-				Array.Copy(input480, 0, _inBuf, 0, VoiceDenoiserFactory.FrameSize48k);
-				_workDone.Reset();
-				_workReady.Set();
-
-				if (!_workDone.WaitOne(timeoutMs) || _stalled)
+		private bool WaitIfInFlight(int waitMs)
+		{
+			if (!_inFlight) return true;
+			if (_workDone.WaitOne(waitMs))
+			{
+				_inFlight = false;
+				if (_workerFaulted || _stalled)
 				{
 					_stalled = true;
 					return false;
 				}
+				_consecutiveTimeouts = 0;
+				_firstTimeoutTimestamp = 0;
+				_hasCompletedFrame = true;
+				return true;
+			}
+
+			RecordTimeout();
+			return false;
+		}
+
+		public bool ProcessFrame(float[] input480, float[] output480, int timeoutMs = -1)
+		{
+			if (_stalled || _workerFaulted) return false;
+
+			lock (_callLock)
+			{
+				if (_stalled || _workerFaulted) return false;
+				if (!WaitIfInFlight(0)) return false;
+
+				var waitMs = timeoutMs > 0
+					? timeoutMs
+					: (_hasCompletedFrame ? SteadyCallTimeoutMs : ColdStartTimeoutMs);
+
+				Array.Copy(input480, 0, _inBuf, 0, VoiceDenoiserFactory.FrameSize48k);
+				_workDone.Reset();
+				_inFlight = true;
+				_workReady.Set();
+
+				if (!_workDone.WaitOne(waitMs))
+				{
+					RecordTimeout();
+					return false;
+				}
+
+				_inFlight = false;
+				if (_workerFaulted || _stalled)
+				{
+					_stalled = true;
+					return false;
+				}
+
+				_consecutiveTimeouts = 0;
+				_firstTimeoutTimestamp = 0;
+				_hasCompletedFrame = true;
 
 				for (var i = 0; i < VoiceDenoiserFactory.FrameSize48k; i++)
 				{
@@ -826,21 +1548,35 @@ internal sealed class DeepFilterNetDenoiser : IVoiceDenoiser
 
 		public void Reset()
 		{
-			if (_stalled) return;
+			if (_stalled || _workerFaulted) return;
 
 			lock (_callLock)
 			{
-				if (_stalled) return;
+				if (_stalled || _workerFaulted) return;
+				if (!WaitIfInFlight(ResetCallTimeoutMs)) return;
+
 				for (var i = 0; i < ResetFlushFrames; i++)
 				{
 					Array.Copy(_silence, 0, _inBuf, 0, VoiceDenoiserFactory.FrameSize48k);
 					_workDone.Reset();
+					_inFlight = true;
 					_workReady.Set();
-					if (!_workDone.WaitOne(CallTimeoutMs) || _stalled)
+					if (!_workDone.WaitOne(ResetCallTimeoutMs))
+					{
+						RecordTimeout();
+						return;
+					}
+
+					_inFlight = false;
+					if (_workerFaulted || _stalled)
 					{
 						_stalled = true;
 						return;
 					}
+
+					_consecutiveTimeouts = 0;
+					_firstTimeoutTimestamp = 0;
+					_hasCompletedFrame = true;
 					Array.Copy(_outBuf, 0, _discard, 0, VoiceDenoiserFactory.FrameSize48k);
 				}
 			}
@@ -849,22 +1585,26 @@ internal sealed class DeepFilterNetDenoiser : IVoiceDenoiser
 
 	private readonly DeepFilterNetHost _host;
 	private SpectralDenoiser _fallback;
+	private bool _permanentlyFallenBack;
 
 	public VoiceDenoiserMode RequestedMode => VoiceDenoiserMode.DeepFilterNet;
-	public VoiceDenoiserMode ActiveMode => _fallback != null ? _fallback.ActiveMode : VoiceDenoiserMode.DeepFilterNet;
-	public string ActiveBackendName => _fallback != null ? _fallback.ActiveBackendName : "DeepFilterNet3";
-	public bool IsNative => _fallback == null;
+	public VoiceDenoiserMode ActiveMode => _permanentlyFallenBack ? _fallback.ActiveMode : VoiceDenoiserMode.DeepFilterNet;
+	public string ActiveBackendName => _permanentlyFallenBack ? _fallback.ActiveBackendName : "DeepFilterNet3";
+	public bool IsNative => !_permanentlyFallenBack;
+	public bool Uses16kPipeline => false;
+	public bool UsesEchoReference => false;
+	public bool MissingOptionalDll => false;
 
-	public DeepFilterNetDenoiser()
+	public DeepFilterNetDenoiser(bool offline = false)
 	{
-		_host = DeepFilterNetHost.GetOrCreate();
+		_host = DeepFilterNetHost.GetOrCreate(offline);
 	}
 
 	public void Reset()
 	{
-		if (_fallback != null)
+		if (_permanentlyFallenBack)
 		{
-			_fallback.Reset();
+			_fallback?.Reset();
 			return;
 		}
 		_host?.Reset();
@@ -872,16 +1612,30 @@ internal sealed class DeepFilterNetDenoiser : IVoiceDenoiser
 
 	public float ProcessFrame48k(float[] input480, float[] output480)
 	{
-		if (_fallback == null && _host != null && !_host.IsStalled)
+		if (!_permanentlyFallenBack && _host != null && !_host.IsStalled)
 		{
 			if (_host.ProcessFrame(input480, output480))
 			{
 				return -1f;
 			}
+
+			if (!_host.IsStalled)
+			{
+				// Transient worker hiccup: pass through this single 10 ms hop and recover on next frame.
+				Array.Copy(input480, 0, output480, 0, VoiceDenoiserFactory.FrameSize48k);
+				return -1f;
+			}
 		}
 
 		_fallback ??= new SpectralDenoiser(VoiceDenoiserMode.DeepFilterNet);
+		_permanentlyFallenBack = true;
 		return _fallback.ProcessFrame48k(input480, output480);
+	}
+
+	public float ProcessFrame16k(float[] mic160, float[] ref160, float[] out160)
+	{
+		Array.Copy(mic160, 0, out160, 0, VoiceDenoiserFactory.FrameSize16k);
+		return -1f;
 	}
 
 	public void Dispose()

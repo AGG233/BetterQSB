@@ -8,6 +8,7 @@ namespace QSB.EchoesOfTheEye.Ghosts.Messages;
 public class ChangeInterestedPlayerMessage : QSBWorldObjectMessage<QSBGhostSensors, uint>
 {
 	public ChangeInterestedPlayerMessage(uint playerId) : base(playerId) { }
+	public override bool AllowRelay(bool fromHost) => fromHost;
 
 	public override void OnReceiveRemote()
 	{

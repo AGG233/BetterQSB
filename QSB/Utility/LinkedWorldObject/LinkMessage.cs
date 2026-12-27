@@ -13,6 +13,8 @@ public class LinkMessage : QSBMessage<(int ObjectId, uint NetId)>
 	public LinkMessage(IWorldObject worldObject, NetworkBehaviour networkBehaviour) :
 		base((worldObject.ObjectId, networkBehaviour.netId)) { }
 
+	public override bool AllowRelay(bool fromHost) => fromHost;
+
 	public override void OnReceiveRemote()
 	{
 		var worldObject = Data.ObjectId.GetWorldObject<ILinkedWorldObject<NetworkBehaviour>>();

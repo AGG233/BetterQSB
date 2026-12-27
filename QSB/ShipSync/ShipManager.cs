@@ -51,17 +51,35 @@ public class ShipManager : WorldObjectManager
 
 	private uint _currentFlyer = uint.MaxValue;
 	private bool _shipDestroyed;
+	private bool _remoteLandingCamOn;
 
 	public void Start()
 	{
 		Instance = this;
 		QSBPlayerManager.OnRemovePlayer += OnRemovePlayer;
+		QSBSceneManager.OnPreSceneLoad += OnPreSceneLoad;
 		GlobalMessenger.AddListener("ShipDestroyed", OnShipDestroyed);
 	}
 
 	public void OnDestroy()
 	{
+		QSBPlayerManager.OnRemovePlayer -= OnRemovePlayer;
+		QSBSceneManager.OnPreSceneLoad -= OnPreSceneLoad;
 		GlobalMessenger.RemoveListener("ShipDestroyed", OnShipDestroyed);
+	}
+
+	private void OnPreSceneLoad(OWScene oldScene, OWScene newScene)
+	{
+		_currentFlyer = uint.MaxValue;
+		_remoteLandingCamOn = false;
+		_playersInShip.Clear();
+		CockpitController = null;
+		ShipCockpitUI = null;
+		ShipThrusterAudio = null;
+		HatchInteractZone = null;
+		HatchController = null;
+		ShipTractorBeam = null;
+		ShipElectricalComponent = null;
 	}
 
 	private void OnShipDestroyed()
@@ -71,9 +89,22 @@ public class ShipManager : WorldObjectManager
 
 	private void OnRemovePlayer(PlayerInfo player)
 	{
-		if (QSBCore.IsHost && player.PlayerId == CurrentFlyer)
+		if (player == null)
 		{
-			new FlyShipMessage(false).Send();
+			return;
+		}
+		if (player.PlayerId == CurrentFlyer)
+		{
+			if (_remoteLandingCamOn)
+			{
+				UpdateLandingCamera(false);
+			}
+			_currentFlyer = uint.MaxValue;
+			if (QSBCore.IsHost && QSBSceneManager.CurrentScene == OWScene.SolarSystem)
+			{
+				// Release cockpit authority/interaction without playing unbuckle audio on the host.
+				new FlyShipMessage(false).Send();
+			}
 		}
 
 		_playersInShip.Remove(player);
@@ -233,25 +264,49 @@ public class ShipManager : WorldObjectManager
 
 	private void EnterLandingView()
 	{
-		if (CockpitController._landingCam.mode == LandingCamera.Mode.Double)
+		_remoteLandingCamOn = true;
+		var cockpit = CockpitController;
+		if (cockpit == null)
 		{
-			CockpitController._landingCam.enabled = true;
+			return;
+		}
+		if (cockpit._landingCam != null && cockpit._landingCam.mode == LandingCamera.Mode.Double)
+		{
+			cockpit._landingCam.enabled = true;
 		}
 
-		if (CockpitController._landingCamComponent.isDamaged)
+		var audio = cockpit._shipAudioController;
+		if (audio == null)
 		{
-			CockpitController._shipAudioController.PlayLandingCamOn(AudioType.ShipCockpitLandingCamStatic_LP);
-			CockpitController._shipAudioController.PlayLandingCamStatic(0.25f);
+			return;
+		}
+		if (cockpit._landingCamComponent != null && cockpit._landingCamComponent.isDamaged)
+		{
+			audio.PlayLandingCamOn(AudioType.ShipCockpitLandingCamStatic_LP);
+			audio.PlayLandingCamStatic(0.25f);
 			return;
 		}
 
-		CockpitController._shipAudioController.PlayLandingCamOn(AudioType.ShipCockpitLandingCamAmbient_LP);
-		CockpitController._shipAudioController.PlayLandingCamAmbient(0.25f);
+		audio.PlayLandingCamOn(AudioType.ShipCockpitLandingCamAmbient_LP);
+		audio.PlayLandingCamAmbient(0.25f);
 	}
 
 	private void ExitLandingView()
 	{
-		CockpitController._landingCam.enabled = false;
-		CockpitController._shipAudioController.PlayLandingCamOff();
+		var wasOn = _remoteLandingCamOn;
+		_remoteLandingCamOn = false;
+		var cockpit = CockpitController;
+		if (cockpit == null)
+		{
+			return;
+		}
+		if (cockpit._landingCam != null)
+		{
+			cockpit._landingCam.enabled = false;
+		}
+		if (wasOn && cockpit._shipAudioController != null)
+		{
+			cockpit._shipAudioController.PlayLandingCamOff();
+		}
 	}
 }

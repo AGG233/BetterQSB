@@ -15,7 +15,7 @@ public class PlayerJoinMessage : QSBMessage
 	// Keep the original join packet layout so both old and new hosts can reject
 	// incompatible peers through the regular version mismatch path.
 	// The release workflow reads this same suffix when checking and creating tags.
-	private const string PatchVersion = "companion.5";
+	private const string PatchVersion = "companion.7";
 	private static string NetworkVersion => $"{QSBCore.QSBVersion}-{PatchVersion}";
 
 	private string PlayerName;
@@ -89,7 +89,9 @@ public class PlayerJoinMessage : QSBMessage
 				return;
 			}
 
-			if (Companion.CompanionSession.FinaleActive || QSBPlayerManager.PlayerList.Any(x => x.EyeState > EyeState.Observatory))
+			if ((Companion.CompanionSession.FinaleActive || QSBPlayerManager.PlayerList.Any(x => x.EyeState > EyeState.Observatory)
+				|| HelmetRadio.RadioEnvironment.IsCreditsScene(QSBSceneManager.CurrentScene))
+				&& TriggerSync.WorldObjects.QSBInflationTrigger.Current?.CanJoin != true)
 			{
 				DebugLog.ToConsole($"Error - Client {PlayerName} connecting too late into eye scene.", MessageType.Error);
 				new PlayerKickMessage(From, QSBLocalization.Current.GameProgressLimit).Send();
@@ -114,6 +116,12 @@ public class PlayerJoinMessage : QSBMessage
 				new PlayerKickMessage(From, string.Format(QSBLocalization.Current.ModMismatch, "New Horizons", NewHorizonsInstalled, nhInstalled)).Send();
 				return;
 			}
+
+			// Snapshot the campfire decision for this connection now. The delayed
+			// game-state snapshot must reuse it even if the finale has collapsed
+			// by the time it is constructed.
+			var joinCampfire = TriggerSync.WorldObjects.QSBInflationTrigger.Current?.CanJoin == true;
+			TriggerSync.WorldObjects.QSBInflationTrigger.RecordAdmission(From, joinCampfire);
 		}
 
 		var player = QSBPlayerManager.GetPlayer(From);

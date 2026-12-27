@@ -11,6 +11,7 @@ namespace QSB.EchoesOfTheEye.Ghosts.Messages;
 public class FaceNodeMessage : QSBWorldObjectMessage<QSBGhostController, (int mapId, int nodeIndex, TurnSpeed turnSpeed, float nodeDelay, bool autoFocusLantern)>
 {
 	public FaceNodeMessage(GhostNode node, TurnSpeed turnSpeed, float nodeDelay, bool autoFocusLantern) : base(Process(node, turnSpeed, nodeDelay, autoFocusLantern)) { }
+	public override bool AllowRelay(bool fromHost) => fromHost;
 
 	private static (int mapId, int nodeIndex, TurnSpeed turnSpeed, float nodeDelay, bool autoFocusLantern) Process(GhostNode node, TurnSpeed turnSpeed, float nodeDelay, bool autoFocusLantern)
 	{
@@ -21,7 +22,13 @@ public class FaceNodeMessage : QSBWorldObjectMessage<QSBGhostController, (int ma
 		ret.autoFocusLantern = autoFocusLantern;
 
 		var nodeMaps = QSBWorldSync.GetWorldObjects<QSBGhostNodeMap>();
-		var owner = nodeMaps.First(x => x.AttachedObject._nodes.Contains(node));
+		var owner = nodeMaps.FirstOrDefault(x => x?.AttachedObject?._nodes != null && x.AttachedObject._nodes.Contains(node));
+		if (owner == null)
+		{
+			ret.mapId = -1;
+			ret.nodeIndex = -1;
+			return ret;
+		}
 
 		ret.mapId = owner.ObjectId;
 		ret.nodeIndex = Array.IndexOf(owner.AttachedObject._nodes, node);
@@ -37,9 +44,20 @@ public class FaceNodeMessage : QSBWorldObjectMessage<QSBGhostController, (int ma
 			return;
 		}
 
-		var map = Data.mapId.GetWorldObject<QSBGhostNodeMap>();
-		var node = map.AttachedObject._nodes[Data.nodeIndex];
+		if (Data.mapId < 0)
+		{
+			return;
+		}
 
-		WorldObject.FaceNode(node, Data.turnSpeed, Data.nodeIndex, Data.autoFocusLantern, true);
+		var map = Data.mapId.GetWorldObject<QSBGhostNodeMap>();
+		var nodes = map?.AttachedObject?._nodes;
+		if (nodes == null || Data.nodeIndex < 0 || Data.nodeIndex >= nodes.Length)
+		{
+			return;
+		}
+
+		var node = nodes[Data.nodeIndex];
+
+		WorldObject.FaceNode(node, Data.turnSpeed, Data.nodeDelay, Data.autoFocusLantern, true);
 	}
 }

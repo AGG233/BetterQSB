@@ -18,6 +18,8 @@ public class ShipLogFactSaveMessage : QSBMessage
 		_newlyRevealed = save.newlyRevealed;
 	}
 
+	public override bool AllowRelay(bool fromHost) => fromHost;
+
 	public override void Serialize(NetworkWriter writer)
 	{
 		base.Serialize(writer);

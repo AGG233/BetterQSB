@@ -91,6 +91,17 @@ public class SocketedQuantumObjectPatches : QSBPatch
 			TestSocketMove = false;
 			if (skipInstantVisibilityCheck)
 			{
+				if (QuantumManager.IsVisibleToOtherPlayers(__instance))
+				{
+					list.RemoveAt(index);
+					if (list.Count == 0)
+					{
+						break;
+					}
+
+					continue;
+				}
+
 				SendSocketState(__instance, list[index]);
 				__result = true;
 				return false;

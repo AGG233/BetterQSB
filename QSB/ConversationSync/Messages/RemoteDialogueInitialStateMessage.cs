@@ -21,6 +21,8 @@ public class RemoteDialogueInitialStateMessage : QSBWorldObjectMessage<QSBRemote
 		_colliderEnabled = trigger._collider.enabled;
 	}
 
+	public override bool AllowRelay(bool fromHost) => fromHost;
+
 	public override void Serialize(NetworkWriter writer)
 	{
 		base.Serialize(writer);

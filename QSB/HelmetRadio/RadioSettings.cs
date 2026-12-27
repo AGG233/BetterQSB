@@ -7,6 +7,7 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.Text;
 using UnityEngine;
+using UnityEngine.EventSystems;
 using UnityEngine.InputSystem;
 using UnityEngine.UI;
 
@@ -36,14 +37,173 @@ public static class RadioSettings
 	private const string KeyThreshold = "QSB.HelmetRadio.Threshold";
 	private const string KeyMuted = "QSB.HelmetRadio.Muted";
 	private const string KeyMutedNames = "QSB.HelmetRadio.MutedNames";
+	private const string KeyPlayerGains = "QSB.HelmetRadio.PlayerGains";
 	private const string KeyPushOnly = "QSB.HelmetRadio.PushOnly";
 	private const string KeyDenoiser = "QSB.HelmetRadio.Denoiser";
+	private const string KeyDenoiserV2 = "QSB.HelmetRadio.DenoiserV2";
 	private const string KeyAutoGain = "QSB.HelmetRadio.AutoGain";
 	private const string KeyEffectStrength = "QSB.HelmetRadio.EffectStrength";
 
-	public static bool PushOnly { get; private set; }
+	private static bool _pushOnly;
+	public static bool PushOnly { get { EnsureLoaded(); return _pushOnly; } private set => _pushOnly = value; }
 	public static MicMonitorMode MonitorMode { get; private set; }
-	public static void ClearPlayerMutes() => _mutedPlayers.Clear();
+	private static readonly Dictionary<uint, float> PlayerGains = new();
+	private static readonly Dictionary<uint, string> _gainNamesByPlayer = new();
+	private static readonly Dictionary<string, float> _playerGainsByName = new(StringComparer.Ordinal);
+
+	internal static float PlayerGain(uint id)
+	{
+		EnsureLoaded();
+		if (id == 0) return 1f;
+		if (PlayerGains.TryGetValue(id, out var gain))
+		{
+			return gain;
+		}
+		var name = PlayerNameOf(id);
+		if (!string.IsNullOrEmpty(name))
+		{
+			if (_playerGainsByName.TryGetValue(name, out gain))
+			{
+				PlayerGains[id] = gain;
+				_gainNamesByPlayer[id] = name;
+				return gain;
+			}
+			// One-time migration for legacy case-insensitive gain entries when unambiguous.
+			string legacyMatch = null;
+			var ambiguous = false;
+			foreach (var key in _playerGainsByName.Keys)
+			{
+				if (string.Equals(key, name, StringComparison.OrdinalIgnoreCase))
+				{
+					if (legacyMatch != null) { ambiguous = true; break; }
+					legacyMatch = key;
+				}
+			}
+			if (!ambiguous && legacyMatch != null && !AnyOtherPlayerHasExactName(id, legacyMatch))
+			{
+				gain = _playerGainsByName[legacyMatch];
+				_playerGainsByName.Remove(legacyMatch);
+				_playerGainsByName[name] = gain;
+				PlayerGains[id] = gain;
+				_gainNamesByPlayer[id] = name;
+				SavePlayerGains();
+				_dirty = true;
+				PlayerPrefs.Save();
+				return gain;
+			}
+		}
+		return 1f;
+	}
+
+	internal static void SetPlayerGain(uint id, float gain)
+	{
+		EnsureLoaded();
+		if (id == 0) return;
+		gain = VoiceGainPolicy.ClampPlayerGain(gain);
+		PlayerGains[id] = gain;
+		BindGainName(id, PlayerNameOf(id), gain, alwaysPersist: true);
+		_dirty = true;
+	}
+
+	private static bool AnyOtherPlayerHasExactName(uint excludeId, string exactName)
+	{
+		if (string.IsNullOrEmpty(exactName)) return false;
+		foreach (var p in QSBPlayerManager.PlayerList)
+		{
+			if (p != null && p.PlayerId != excludeId && string.Equals(p.Name, exactName, StringComparison.Ordinal))
+			{
+				return true;
+			}
+		}
+		return false;
+	}
+
+	private static bool AnyOtherPlayerHasGainName(uint excludeId, string name)
+	{
+		foreach (var pair in _gainNamesByPlayer)
+		{
+			if (pair.Key != excludeId && string.Equals(pair.Value, name, StringComparison.Ordinal))
+			{
+				return true;
+			}
+		}
+		return false;
+	}
+
+	private static void BindGainName(uint id, string name, float gain, bool alwaysPersist = false)
+	{
+		if (string.IsNullOrEmpty(name)) return;
+		if (_gainNamesByPlayer.TryGetValue(id, out var known))
+		{
+			if (string.Equals(known, name, StringComparison.Ordinal))
+			{
+				if (!alwaysPersist) return;
+			}
+			else if (!AnyOtherPlayerHasGainName(id, known))
+			{
+				_playerGainsByName.Remove(known);
+			}
+		}
+		_gainNamesByPlayer[id] = name;
+		_playerGainsByName[name] = gain;
+		SavePlayerGains();
+		_dirty = true;
+	}
+
+	private static string PlayerNameOf(uint id)
+	{
+		if (id == 0 || !QSBPlayerManager.PlayerExists(id)) return null;
+		var name = QSBPlayerManager.GetPlayer(id)?.Name;
+		return string.IsNullOrEmpty(name) ? null : name;
+	}
+
+	private static void MigrateGainNames()
+	{
+		if (_gainNamesByPlayer.Count == 0) return;
+		var ids = new List<uint>(_gainNamesByPlayer.Keys);
+		foreach (var id in ids)
+		{
+			if (!PlayerGains.TryGetValue(id, out var gain)) continue;
+			var name = PlayerNameOf(id);
+			if (string.IsNullOrEmpty(name)) continue;
+			var known = _gainNamesByPlayer[id];
+			if (string.Equals(known, name, StringComparison.Ordinal)) continue;
+			if (!AnyOtherPlayerHasGainName(id, known))
+			{
+				_playerGainsByName.Remove(known);
+			}
+			_playerGainsByName[name] = gain;
+			_gainNamesByPlayer[id] = name;
+			SavePlayerGains();
+		}
+	}
+
+	internal static bool IsPlayerSilent(uint id)
+	{
+		EnsureLoaded();
+		return id != 0 && (IsPlayerMuted(id) || VoiceGainPolicy.IsSilent(PlayerGain(id)));
+	}
+
+	internal static void RemovePlayer(uint id, string currentName = null)
+	{
+		EnsureLoaded();
+		_mutedPlayers.Remove(id);
+		if (PlayerGains.TryGetValue(id, out var gain))
+		{
+			var name = !string.IsNullOrEmpty(currentName) ? currentName : PlayerNameOf(id);
+			if (!string.IsNullOrEmpty(name)) BindGainName(id, name, gain, alwaysPersist: true);
+		}
+		PlayerGains.Remove(id);
+		_gainNamesByPlayer.Remove(id);
+	}
+	public static void ClearPlayerMutes()
+	{
+		if (_loaded) MigrateGainNames();
+		_mutedPlayers.Clear();
+		PlayerGains.Clear();
+		_gainNamesByPlayer.Clear();
+		_lastPlayerSignature = null;
+	}
 
 	private static bool _loaded;
 	private static bool _dirty;
@@ -52,11 +212,11 @@ public static class RadioSettings
 	private static float _gain = 1f;
 	private static float _threshold;
 	private static bool _muted;
-	private static VoiceDenoiserMode _denoiser = VoiceDenoiserMode.PureVox;
+	private static VoiceDenoiserMode _denoiser = VoiceDenoiserMode.GtcrnSpeexWpe;
 	private static bool _autoGain = true;
 	private static float _effectStrength = 1f;
 	private static readonly HashSet<uint> _mutedPlayers = new();
-	private static readonly HashSet<string> _mutedNames = new(StringComparer.OrdinalIgnoreCase);
+	private static readonly HashSet<string> _mutedNames = new(StringComparer.Ordinal);
 
 	// Modal Settings Panel
 	private static GameObject _panelCanvas;
@@ -72,6 +232,9 @@ public static class RadioSettings
 	private static OWUIButtonRefs _prevDenoiserBtn;
 	private static OWUIButtonRefs _nextDenoiserBtn;
 	private static Text _denoiserValueText;
+	private static GameObject _denoiserMissingRow;
+	private static Text _denoiserMissingText;
+	private static OWUIButtonRefs _denoiserDownloadBtn;
 
 	private static Text _volumeLabel;
 	private static Slider _volumeSlider;
@@ -120,6 +283,7 @@ public static class RadioSettings
 	{
 		public GameObject Root;
 		public Text NameText;
+		public Slider Gain;
 		public OWUIButtonRefs Button;
 		public uint PlayerId;
 	}
@@ -145,15 +309,37 @@ public static class RadioSettings
 		_threshold = threshold < 0.0005f ? 0f : Mathf.Clamp(threshold, 0f, MaxThreshold);
 		_muted = PlayerPrefs.GetInt(KeyMuted, 1) == 1;
 		PushOnly = PlayerPrefs.GetInt(KeyPushOnly, 0) == 1;
-		var denoiserInt = PlayerPrefs.GetInt(KeyDenoiser, (int)VoiceDenoiserMode.PureVox);
-		_denoiser = denoiserInt >= 0 && denoiserInt <= (int)VoiceDenoiserMode.PureVox
-			? (VoiceDenoiserMode)denoiserInt
-			: VoiceDenoiserMode.PureVox;
+		if (PlayerPrefs.HasKey(KeyDenoiserV2))
+		{
+			var v2 = PlayerPrefs.GetInt(KeyDenoiserV2, (int)VoiceDenoiserMode.GtcrnSpeexWpe);
+			_denoiser = v2 >= 0 && v2 <= (int)VoiceDenoiserMode.DeepFilterNet
+				? (VoiceDenoiserMode)v2
+				: VoiceDenoiserMode.GtcrnSpeexWpe;
+		}
+		else if (PlayerPrefs.HasKey(KeyDenoiser))
+		{
+			var legacy = PlayerPrefs.GetInt(KeyDenoiser, 2);
+			_denoiser = legacy switch
+			{
+				0 => VoiceDenoiserMode.Off,
+				1 => VoiceDenoiserMode.Spectral,
+				2 => VoiceDenoiserMode.GtcrnSpeexWpe,
+				3 => VoiceDenoiserMode.DeepFilterNet,
+				4 => VoiceDenoiserMode.PureVox,
+				_ => VoiceDenoiserMode.GtcrnSpeexWpe
+			};
+			PlayerPrefs.SetInt(KeyDenoiserV2, (int)_denoiser);
+		}
+		else
+		{
+			_denoiser = VoiceDenoiserMode.GtcrnSpeexWpe;
+		}
 		_autoGain = PlayerPrefs.GetInt(KeyAutoGain, 1) == 1;
 		_effectStrength = Mathf.Clamp01(PlayerPrefs.GetFloat(KeyEffectStrength, 1f));
 
-		_mutedPlayers.Clear();
+		ClearPlayerMutes();
 		_mutedNames.Clear();
+		_playerGainsByName.Clear();
 		var savedNames = PlayerPrefs.GetString(KeyMutedNames, string.Empty);
 		if (!string.IsNullOrEmpty(savedNames))
 		{
@@ -164,6 +350,27 @@ public static class RadioSettings
 				{
 					var name = Encoding.UTF8.GetString(Convert.FromBase64String(part));
 					if (!string.IsNullOrEmpty(name)) _mutedNames.Add(name);
+				}
+				catch (FormatException)
+				{
+				}
+			}
+		}
+		var savedGains = PlayerPrefs.GetString(KeyPlayerGains, string.Empty);
+		if (!string.IsNullOrEmpty(savedGains))
+		{
+			foreach (var part in savedGains.Split('|'))
+			{
+				if (part.Length == 0) continue;
+				var separator = part.LastIndexOf(':');
+				if (separator <= 0 || separator >= part.Length - 1) continue;
+				try
+				{
+					var name = Encoding.UTF8.GetString(Convert.FromBase64String(part.Substring(0, separator)));
+					if (string.IsNullOrEmpty(name)) continue;
+					if (!float.TryParse(part.Substring(separator + 1), NumberStyles.Float,
+						CultureInfo.InvariantCulture, out var gain)) continue;
+					_playerGainsByName[name] = VoiceGainPolicy.ClampPlayerGain(gain);
 				}
 				catch (FormatException)
 				{
@@ -208,7 +415,7 @@ public static class RadioSettings
 	{
 		EnsureLoaded();
 		_denoiser = mode;
-		PlayerPrefs.SetInt(KeyDenoiser, (int)_denoiser);
+		PlayerPrefs.SetInt(KeyDenoiserV2, (int)_denoiser);
 		Save();
 	}
 
@@ -254,7 +461,28 @@ public static class RadioSettings
 		if (_mutedNames.Count > 0 && QSBPlayerManager.PlayerExists(playerId))
 		{
 			var name = QSBPlayerManager.GetPlayer(playerId)?.Name;
-			return !string.IsNullOrEmpty(name) && _mutedNames.Contains(name);
+			if (string.IsNullOrEmpty(name)) return false;
+			if (_mutedNames.Contains(name)) return true;
+			// One-time migration for legacy case-insensitive muted names when unambiguous.
+			string legacyMatch = null;
+			var ambiguous = false;
+			foreach (var key in _mutedNames)
+			{
+				if (string.Equals(key, name, StringComparison.OrdinalIgnoreCase))
+				{
+					if (legacyMatch != null) { ambiguous = true; break; }
+					legacyMatch = key;
+				}
+			}
+			if (!ambiguous && legacyMatch != null && !AnyOtherPlayerHasExactName(playerId, legacyMatch))
+			{
+				_mutedNames.Remove(legacyMatch);
+				_mutedNames.Add(name);
+				SaveMutedNames();
+				_dirty = true;
+				PlayerPrefs.Save();
+				return true;
+			}
 		}
 		return false;
 	}
@@ -269,7 +497,22 @@ public static class RadioSettings
 		if (wasMuted)
 		{
 			_mutedPlayers.Remove(playerId);
-			if (!string.IsNullOrEmpty(name)) _mutedNames.Remove(name);
+			if (!string.IsNullOrEmpty(name))
+			{
+				var otherOnlineMutedWithSameName = false;
+				foreach (var otherId in _mutedPlayers)
+				{
+					if (otherId != playerId && string.Equals(PlayerNameOf(otherId), name, StringComparison.Ordinal))
+					{
+						otherOnlineMutedWithSameName = true;
+						break;
+					}
+				}
+				if (!otherOnlineMutedWithSameName)
+				{
+					_mutedNames.Remove(name);
+				}
+			}
 		}
 		else
 		{
@@ -289,12 +532,13 @@ public static class RadioSettings
 		_gain = 1f;
 		_threshold = 0f;
 		_muted = true;
-		_denoiser = VoiceDenoiserMode.PureVox;
+		_denoiser = VoiceDenoiserMode.GtcrnSpeexWpe;
 		_autoGain = true;
 		_effectStrength = 1f;
 		MonitorMode = MicMonitorMode.Off;
-		_mutedPlayers.Clear();
+		ClearPlayerMutes();
 		_mutedNames.Clear();
+		_playerGainsByName.Clear();
 		PlayerPrefs.SetString(KeyDevice, _deviceName);
 		PlayerPrefs.SetFloat(KeyVolume, _volume);
 		PlayerPrefs.SetFloat(KeyGain, _gain);
@@ -302,11 +546,12 @@ public static class RadioSettings
 		PlayerPrefs.SetInt(KeyMuted, 1);
 		PushOnly = false;
 		PlayerPrefs.SetInt(KeyPushOnly, 0);
-		PlayerPrefs.SetInt(KeyDenoiser, (int)_denoiser);
+		PlayerPrefs.SetInt(KeyDenoiserV2, (int)_denoiser);
 		PlayerPrefs.SetInt(KeyAutoGain, 1);
 		PlayerPrefs.SetFloat(KeyEffectStrength, _effectStrength);
 		PlayerPrefs.DeleteKey("QSB.HelmetRadio.MutedPlayers");
 		SaveMutedNames();
+		SavePlayerGains();
 		Save();
 		OWUITheme.PlayReset();
 	}
@@ -314,6 +559,8 @@ public static class RadioSettings
 	public static void Save()
 	{
 		if (!_loaded) return;
+		MigrateGainNames();
+		SavePlayerGains();
 		PlayerPrefs.Save();
 		_dirty = false;
 	}
@@ -331,6 +578,21 @@ public static class RadioSettings
 		PlayerPrefs.SetString(KeyMutedNames, builder.ToString());
 	}
 
+	private static void SavePlayerGains()
+	{
+		var names = new List<string>(_playerGainsByName.Keys);
+		names.Sort(StringComparer.Ordinal);
+		var builder = new StringBuilder();
+		for (var i = 0; i < names.Count; i++)
+		{
+			if (i > 0) builder.Append('|');
+			builder.Append(Convert.ToBase64String(Encoding.UTF8.GetBytes(names[i])));
+			builder.Append(':');
+			builder.Append(_playerGainsByName[names[i]].ToString("R", CultureInfo.InvariantCulture));
+		}
+		PlayerPrefs.SetString(KeyPlayerGains, builder.ToString());
+	}
+
 	private static string T(string english, string chinese) => CompanionSession.Chinese ? chinese : english;
 	private static string KeyName(Key key) => key.ToString();
 
@@ -340,17 +602,23 @@ public static class RadioSettings
 		{
 			VoiceDenoiserMode.Off => T("Off", "关闭"),
 			VoiceDenoiserMode.Spectral => T("Spectral (Built-in C#)", "内置频谱降噪 (纯C#)"),
-			VoiceDenoiserMode.RnNoise => T("RNNoise (Lightweight AI)", "RNNoise (轻量 AI)"),
-			VoiceDenoiserMode.DeepFilterNet => T("DeepFilterNet3 (High-Quality AI)", "DeepFilterNet3 (高质 AI)"),
-			VoiceDenoiserMode.PureVox => T("PureVox (Low-Latency AI)", "PureVox (低延迟 AI)"),
+			VoiceDenoiserMode.GtcrnSpeexWpe => T("Plan A: GTCRN + Speex AEC + WPE", "方案A: GTCRN + Speex回音 + WPE去混响"),
+			VoiceDenoiserMode.LocalVqeCompact => T("Plan B: LocalVQE Compact (AEC+NS+Dereverb)", "方案B: LocalVQE 紧凑版 (回音+降噪+去混响)"),
+			VoiceDenoiserMode.GtcrnAec3Wpe => T("Plan C: WebRTC AEC3 + GTCRN + WPE", "方案C: WebRTC AEC3 + GTCRN + WPE去混响"),
+			VoiceDenoiserMode.PureVox => T("PureVox (48k Low-Latency AI)", "PureVox (48k 低延迟 AI)"),
+			VoiceDenoiserMode.DeepFilterNet => T("DeepFilterNet3 (Optional External)", "DeepFilterNet3 (可选外置库)"),
 			_ => mode.ToString()
 		};
 
 		var active = HelmetRadioManager.ActiveDenoiserName;
-		if (mode != VoiceDenoiserMode.Off && mode != VoiceDenoiserMode.Spectral
+		if (mode == VoiceDenoiserMode.DeepFilterNet && !VoiceDenoiserFactory.HasDeepFilterDll())
+		{
+			label += T(" [Missing DLL]", " [未安装库]");
+		}
+		else if (mode != VoiceDenoiserMode.Off && mode != VoiceDenoiserMode.Spectral
 			&& active != null && active.IndexOf("Fallback", StringComparison.OrdinalIgnoreCase) >= 0)
 		{
-			label += T(" -> Fallback", " (已回退纯C#)");
+			label += T(" -> Fallback", " (已回退)");
 		}
 		return label;
 	}
@@ -443,6 +711,22 @@ public static class RadioSettings
 			OWUIFactory.RefreshTextFont(_denoiserHeaderLabel);
 			_denoiserValueText.text = FormatDenoiserDisplay(Denoiser);
 			OWUIFactory.RefreshTextFont(_denoiserValueText);
+
+			var missingDeepFilter = Denoiser == VoiceDenoiserMode.DeepFilterNet && !VoiceDenoiserFactory.HasDeepFilterDll();
+			if (_denoiserMissingRow != null && _denoiserMissingRow.activeSelf != missingDeepFilter)
+			{
+				_denoiserMissingRow.SetActive(missingDeepFilter);
+				RebuildNavigation();
+			}
+			if (missingDeepFilter)
+			{
+				_denoiserMissingText.text = T(
+					"Native/deepfilter.dll not found (using fallback). Download from:\n" + VoiceDenoiserFactory.DeepFilterDownloadUrl,
+					"未检测到 Native/deepfilter.dll（已自动回退）。请下载后放入 Mod 的 Native 目录：\n" + VoiceDenoiserFactory.DeepFilterDownloadUrl);
+				OWUIFactory.RefreshTextFont(_denoiserMissingText);
+				_denoiserDownloadBtn.Label.text = T("Open download", "打开下载页");
+				OWUIFactory.RefreshTextFont(_denoiserDownloadBtn.Label);
+			}
 
 			_volumeLabel.text = T("Volume", "音量");
 			OWUIFactory.RefreshTextFont(_volumeLabel);
@@ -551,15 +835,19 @@ public static class RadioSettings
 			? T("No microphone input detected. Check input device above.", "未检测到麦克风输入，请检查上方输入设备。")
 			: HelmetRadioManager.IsRecordingTest
 				? T("Recording 5s test sample... speak normally with background noise.", "正在录制 5 秒测试样本……请带着背景噪音正常说话。")
-				: HelmetRadioManager.HasRecordedTest
-					? T("Switch denoiser above and replay to A/B compare denoised vs raw voice!", "切换上方降噪引擎后点击“听降噪后 / 听原声”，即可用同一段录音实时对比效果！")
-					: T("Use Live monitor or Record 5s to hear your denoised vs raw voice (never sent online).", "使用“实时监听”或“录音测试 (5秒)”试听降噪后与原声对比（仅本地播放，不会发给队友）。");
+				: HelmetRadioManager.IsProcessingTest
+					? T("Processing recorded test sample...", "正在处理测试录音……")
+					: HelmetRadioManager.HasRecordedTest
+						? T("Switch denoiser above and replay to A/B compare denoised vs raw voice!", "切换上方降噪引擎后点击“听降噪后 / 听原声”，即可用同一段录音实时对比效果！")
+						: T("Use Live monitor or Record 5s to hear your denoised vs raw voice (never sent online).", "使用“实时监听”或“录音测试 (5秒)”试听降噪后与原声对比（仅本地播放，不会发给队友）。");
 		OWUIFactory.RefreshTextFont(_micTestHint);
 	}
 
 	private static void UpdateMicTestButtons()
 	{
 		var recording = HelmetRadioManager.IsRecordingTest;
+		var processing = HelmetRadioManager.IsProcessingTest;
+		var processingRaw = HelmetRadioManager.IsProcessingTestRaw;
 		var hasClip = HelmetRadioManager.HasRecordedTest;
 		var playing = HelmetRadioManager.IsPlayingTest;
 		var playingRaw = HelmetRadioManager.IsPlayingTestRaw;
@@ -573,19 +861,23 @@ public static class RadioSettings
 		OWUIFactory.RefreshTextFont(_recordTestBtn.Label);
 		_recordTestBtn.Visual.SetActiveState(recording);
 
-		_playDenoisedBtn.Button.interactable = hasClip && !recording;
-		_playDenoisedBtn.Label.text = (playing && !playingRaw)
-			? T("Stop playback", "停止播放")
-			: T("Play denoised", "听降噪后");
+		_playDenoisedBtn.Button.interactable = hasClip && !recording && !processing;
+		_playDenoisedBtn.Label.text = (processing && !processingRaw)
+			? T("Processing...", "处理中…")
+			: (playing && !playingRaw)
+				? T("Stop playback", "停止播放")
+				: T("Play denoised", "听降噪后");
 		OWUIFactory.RefreshTextFont(_playDenoisedBtn.Label);
-		_playDenoisedBtn.Visual.SetActiveState(playing && !playingRaw);
+		_playDenoisedBtn.Visual.SetActiveState((playing && !playingRaw) || (processing && !processingRaw));
 
-		_playRawBtn.Button.interactable = hasClip && !recording;
-		_playRawBtn.Label.text = (playing && playingRaw)
-			? T("Stop playback", "停止播放")
-			: T("Play raw mic", "听原声");
+		_playRawBtn.Button.interactable = hasClip && !recording && !processing;
+		_playRawBtn.Label.text = (processing && processingRaw)
+			? T("Processing...", "处理中…")
+			: (playing && playingRaw)
+				? T("Stop playback", "停止播放")
+				: T("Play raw mic", "听原声");
 		OWUIFactory.RefreshTextFont(_playRawBtn.Label);
-		_playRawBtn.Visual.SetActiveState(playing && playingRaw);
+		_playRawBtn.Visual.SetActiveState((playing && playingRaw) || (processing && processingRaw));
 	}
 
 	private static void RefreshPlayerMuteList()
@@ -644,6 +936,18 @@ public static class RadioSettings
 				nameText.gameObject.AddComponent<LayoutElement>().flexibleWidth = 1f;
 
 				var pid = player.PlayerId;
+				var value = OWUIFactory.CreateText(rowRect, "Gain", PlayerGain(pid).ToString("P0", CultureInfo.InvariantCulture), 16, OWUITheme.WarmGold);
+				value.gameObject.AddComponent<LayoutElement>().preferredWidth = 62f;
+				var gain = OWUIFactory.CreateSlider(rowRect, "GainSlider", VoiceGainPolicy.MinPlayerGain,
+					VoiceGainPolicy.MaxPlayerGain, PlayerGain(pid), v =>
+				{
+					SetPlayerGain(pid, v);
+					value.text = v.ToString("P0", CultureInfo.InvariantCulture);
+				});
+				var sizing = gain.gameObject.AddComponent<LayoutElement>();
+				sizing.preferredWidth = 148f;
+				sizing.preferredHeight = 22f;
+				AttachCancelHandler(gain);
 				var btn = OWUIFactory.CreateButton(rowRect, "MutePlayer", "", () =>
 				{
 					TogglePlayerMute(pid);
@@ -657,9 +961,11 @@ public static class RadioSettings
 				{
 					Root = rowRect.gameObject,
 					NameText = nameText,
+					Gain = gain,
 					Button = btn,
 					PlayerId = pid
 				});
+				AttachCancelHandler(btn.Button);
 			}
 		}
 
@@ -700,17 +1006,22 @@ public static class RadioSettings
 		var items = new List<Selectable>
 		{
 			_prevDeviceBtn.Button,
-			_prevDenoiserBtn.Button,
-			_volumeSlider,
-			_gainSlider,
-			_thresholdSlider,
-			_effectSlider,
-			_muteBtn.Button,
-			_agcBtn.Button,
-			_recordTestBtn.Button
+			_prevDenoiserBtn.Button
 		};
+		if (_denoiserMissingRow != null && _denoiserMissingRow.activeSelf && _denoiserDownloadBtn?.Button != null)
+		{
+			items.Add(_denoiserDownloadBtn.Button);
+		}
+		items.Add(_volumeSlider);
+		items.Add(_gainSlider);
+		items.Add(_thresholdSlider);
+		items.Add(_effectSlider);
+		items.Add(_muteBtn.Button);
+		items.Add(_agcBtn.Button);
+		items.Add(_recordTestBtn.Button);
 		for (var i = 0; i < _playerRows.Count; i++)
 		{
+			items.Add(_playerRows[i].Gain);
 			items.Add(_playerRows[i].Button.Button);
 		}
 		items.Add(_closeBtn.Button);
@@ -755,7 +1066,7 @@ public static class RadioSettings
 		panel.anchorMin = new Vector2(0.5f, 0.5f);
 		panel.anchorMax = new Vector2(0.5f, 0.5f);
 		panel.pivot = new Vector2(0.5f, 0.5f);
-		panel.sizeDelta = new Vector2(780f, 845f);
+		panel.sizeDelta = new Vector2(820f, 895f);
 
 		var rootVlg = panel.gameObject.AddComponent<VerticalLayoutGroup>();
 		rootVlg.padding = new RectOffset(26, 26, 18, 18);
@@ -825,6 +1136,22 @@ public static class RadioSettings
 			TickPanel();
 		}, 19, secondary: true, playToggleSound: true, showAccentBar: false);
 		_nextDenoiserBtn.Rect.gameObject.AddComponent<LayoutElement>().preferredWidth = 42f;
+
+		// Optional external DLL missing notice + download link
+		var missingRow = CreateRow(panel, 44f);
+		_denoiserMissingRow = missingRow.gameObject;
+		_denoiserMissingText = OWUIFactory.CreateText(missingRow, "DenoiserMissingText", "", 13, OWUITheme.AlertRed, TextAnchor.MiddleLeft);
+		_denoiserMissingText.horizontalOverflow = HorizontalWrapMode.Wrap;
+		_denoiserMissingText.verticalOverflow = VerticalWrapMode.Overflow;
+		_denoiserMissingText.gameObject.AddComponent<LayoutElement>().flexibleWidth = 1f;
+		_denoiserDownloadBtn = OWUIFactory.CreateButton(missingRow, "DenoiserDownloadBtn", "", () =>
+		{
+			Application.OpenURL(VoiceDenoiserFactory.DeepFilterDownloadUrl);
+		}, 15, secondary: true, playToggleSound: true, showAccentBar: false);
+		var dlLayout = _denoiserDownloadBtn.Rect.gameObject.AddComponent<LayoutElement>();
+		dlLayout.preferredWidth = 135f;
+		dlLayout.preferredHeight = 32f;
+		_denoiserMissingRow.SetActive(false);
 
 		// Sliders
 		(_volumeLabel, _volumeSlider, _volumeValueText) = CreateSliderRow(panel, "Volume", 0f, MaxVolume, Volume, v =>
@@ -994,7 +1321,36 @@ public static class RadioSettings
 		_defaultsBtn.Rect.gameObject.AddComponent<LayoutElement>().preferredWidth = 165f;
 
 		RebuildNavigation();
+		AttachCancelHandlers(_panelCanvas);
 		_panelCanvas.SetActive(false);
+	}
+
+	private static void AttachCancelHandlers(GameObject root)
+	{
+		if (root == null) return;
+		var selectables = root.GetComponentsInChildren<Selectable>(true);
+		for (var i = 0; i < selectables.Length; i++)
+		{
+			AttachCancelHandler(selectables[i]);
+		}
+	}
+
+	private static void AttachCancelHandler(Selectable selectable)
+	{
+		if (selectable == null) return;
+		if (selectable.GetComponent<RadioPanelCancelHandler>() == null)
+		{
+			selectable.gameObject.AddComponent<RadioPanelCancelHandler>();
+		}
+	}
+
+	private sealed class RadioPanelCancelHandler : MonoBehaviour, ICancelHandler
+	{
+		public void OnCancel(BaseEventData eventData)
+		{
+			eventData?.Use();
+			HelmetRadioManager.CloseSettings();
+		}
 	}
 
 	private static Transform CreateRow(Transform parent, float height)
@@ -1052,7 +1408,7 @@ public static class RadioSettings
 
 	private static void CycleDenoiser(int direction)
 	{
-		const int count = 5;
+		const int count = 7;
 		var next = ((int)Denoiser + direction + count) % count;
 		SetDenoiser((VoiceDenoiserMode)next);
 	}

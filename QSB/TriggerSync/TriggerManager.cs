@@ -18,5 +18,6 @@ public class TriggerManager : WorldObjectManager
 		QSBWorldSync.Init<QSBInflationTrigger, CosmicInflationController>(x => x._smokeSphereTrigger);
 		QSBWorldSync.Init<QSBMaskZoneTrigger, MaskZoneController>(x => x._maskZoneTrigger);
 		QSBWorldSync.Init<QSBEyeShuttleTrigger, EyeShuttleController>(x => x._shuttleVolume);
+		QSBWorldSync.Init<QSBJellyfishLanternTrigger, JellyfishLanternController>(x => x._trigger);
 	}
 }

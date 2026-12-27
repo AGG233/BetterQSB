@@ -12,6 +12,7 @@ namespace QSB.SaveSync.Messages;
 public class RequestGameStateMessage : QSBMessage
 {
 	public RequestGameStateMessage() => To = 0;
+	public override bool AllowRelay(bool fromHost) => !fromHost && To == 0;
 
 	public override void OnReceiveRemote() => Delay.RunFramesLater(100, () =>
 	{

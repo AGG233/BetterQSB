@@ -26,7 +26,7 @@ public static class QSBPatcher
 		{
 			var newKeysPath = Path.Combine(basePath, "companion-keys.json");
 			var configPath = Path.Combine(basePath, "config.json");
-			if (File.Exists(newKeysPath) || !File.Exists(configPath))
+			if (HasValidKeysFile(newKeysPath) || !File.Exists(configPath))
 			{
 				return;
 			}
@@ -52,6 +52,29 @@ public static class QSBPatcher
 		catch
 		{
 			// Best-effort migration only; never block game startup.
+		}
+	}
+
+	private static bool HasValidKeysFile(string path)
+	{
+		if (!File.Exists(path))
+		{
+			return false;
+		}
+
+		try
+		{
+			var content = File.ReadAllText(path).Trim();
+			if (content.Length < 4 || content[0] != '{' || content[content.Length - 1] != '}')
+			{
+				return false;
+			}
+
+			return Regex.IsMatch(content, "\"[^\"]+\"\\s*:\\s*\"[^\"]+\"", RegexOptions.CultureInvariant);
+		}
+		catch
+		{
+			return false;
 		}
 	}
 

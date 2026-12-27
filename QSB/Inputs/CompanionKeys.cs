@@ -55,8 +55,8 @@ internal static class CompanionKeys
 			companionOnly: true),
 		new(1, "spectate", Key.B,
 			"Toggle Spectate", "观战切换",
-			"Enter or exit spectating another player (Spoiler-Free Mode only).",
-			"进入或退出观战其他玩家（仅在无剧透模式下生效）。",
+			"Start or stop watching a teammate, including from the respawn map (Spoiler-Free Mode only).",
+			"进入或退出观战队友，死亡后也可从复活地图进入（仅限无剧透模式）。",
 			companionOnly: true),
 		new(2, "spectateHoldMode", Key.H,
 			"Spectate Hold / Toggle Mode", "观战按住 / 切换模式",
@@ -112,12 +112,29 @@ internal static class CompanionKeys
 		new(13, "radioSettings", Key.F9,
 			"Helmet Radio Settings", "头盔无线电设置",
 			"Open or close the in-game Helmet Radio settings panel.",
-			"打开或关闭游戏内头盔无线电设置面板。")
+			"打开或关闭游戏内头盔无线电设置面板。"),
+		new(14, "finaleHud", Key.F10,
+			"Finale HUD", "结局界面",
+			"Show or hide multiplayer indicators in the Eye and credits.",
+			"在宇宙之眼和制作人员名单中显示或隐藏多人状态栏。")
 	};
 
 	// The journal hotkey is the only action that handles the C+Y+N / C+Y+M chord
 	// itself, so it is the only action that may share a key with that chord.
 	internal const int JournalIndex = 6;
+
+	// Spare keys used only while repairing invalid/duplicate legacy slots after every
+	// per-action default is already taken by a preserved binding.
+	private static readonly Key[] FallbackKeys =
+	{
+		Key.F1, Key.F2, Key.F3, Key.F4, Key.F5, Key.F6, Key.F11, Key.F12,
+		Key.Digit1, Key.Digit2, Key.Digit3, Key.Digit4, Key.Digit5,
+		Key.Digit6, Key.Digit7, Key.Digit8, Key.Digit9, Key.Digit0,
+		Key.A, Key.D, Key.E, Key.F, Key.I, Key.J, Key.K, Key.L, Key.O, Key.P,
+		Key.Q, Key.S, Key.U, Key.W, Key.X, Key.Z,
+		Key.Home, Key.End, Key.PageUp, Key.PageDown, Key.Insert, Key.Delete,
+		Key.UpArrow, Key.DownArrow, Key.LeftShift, Key.LeftCtrl
+	};
 
 	private static readonly Dictionary<Key, Key> Bindings = new();
 
@@ -149,6 +166,22 @@ internal static class CompanionKeys
 
 	public static bool IsChordReservedKey(Key key) => key is Key.C or Key.Y or Key.M or Key.N;
 
+	public static bool IsBindableKey(Key key)
+	{
+		if (!Enum.IsDefined(typeof(Key), key))
+		{
+			return false;
+		}
+
+		return key switch
+		{
+			Key.None or Key.Escape or Key.LeftWindows or Key.RightWindows
+				or Key.ContextMenu or Key.PrintScreen or Key.Pause
+				or Key.ScrollLock or Key.NumLock or Key.IMESelected => false,
+			_ => true
+		};
+	}
+
 	public static bool Configure(string text)
 	{
 		var keys = text?.Split(',');
@@ -160,8 +193,8 @@ internal static class CompanionKeys
 		var next = new Key[ActionTable.Length];
 		for (var i = 0; i < keys.Length; i++)
 		{
-			if (!Enum.TryParse(keys[i].Trim(), true, out next[i]) || !Enum.IsDefined(typeof(Key), next[i])
-				|| next[i] == Key.None || !used.Add(next[i]))
+			if (!Enum.TryParse(keys[i].Trim(), true, out next[i])
+				|| !IsBindableKey(next[i]) || !used.Add(next[i]))
 			{
 				return false;
 			}
@@ -178,6 +211,159 @@ internal static class CompanionKeys
 		return true;
 	}
 
+	/// <summary>
+	/// Best-effort migration for a legacy comma-separated binding list: preserves every valid,
+	/// non-conflicting binding and falls back to defaults only for invalid, forbidden, reserved,
+	/// or conflicting slots. Returns false if the input has the wrong slot count or zero valid keys.
+	/// </summary>
+	public static bool ConfigurePartial(string text)
+	{
+		var keys = text?.Split(',');
+		var legacyFourteen = keys?.Length == 14;
+		if (legacyFourteen)
+		{
+			// Legacy settings predate the optional finale HUD shortcut.
+			// Require at least one valid, non-reserved key among the original 14 slots
+			// before appending the default F10 so a fully corrupt list keeps its .bak.
+			var anyValid = false;
+			for (var i = 0; i < 14; i++)
+			{
+				if (!Enum.TryParse(keys[i].Trim(), true, out Key parsed) || !IsBindableKey(parsed))
+				{
+					continue;
+				}
+				if (IsChordReservedKey(parsed))
+				{
+					continue;
+				}
+				anyValid = true;
+				break;
+			}
+			if (!anyValid) return false;
+			text += ",F10";
+			keys = text.Split(',');
+		}
+		if (keys == null || keys.Length != ActionTable.Length)
+		{
+			return false;
+		}
+
+		if (Configure(text))
+		{
+			return true;
+		}
+
+		var next = new Key[ActionTable.Length];
+		var assigned = new bool[ActionTable.Length];
+		var used = new HashSet<Key>();
+		var validCount = 0;
+
+		// Pass 1: apply every valid, non-reserved, non-duplicate entry from the legacy CSV.
+		for (var i = 0; i < ActionTable.Length; i++)
+		{
+			if (!Enum.TryParse(keys[i].Trim(), true, out Key parsed) || !IsBindableKey(parsed))
+			{
+				continue;
+			}
+			if (i != JournalIndex && IsChordReservedKey(parsed))
+			{
+				continue;
+			}
+			if (used.Add(parsed))
+			{
+				next[i] = parsed;
+				assigned[i] = true;
+				if (!legacyFourteen || i < 14)
+				{
+					validCount++;
+				}
+			}
+		}
+
+		if (validCount == 0)
+		{
+			return false;
+		}
+
+		// Pass 2: assign own defaults for unassigned slots whenever their default is still free.
+		for (var i = 0; i < ActionTable.Length; i++)
+		{
+			if (assigned[i])
+			{
+				continue;
+			}
+			TryAssignFallback(i, ActionTable[i].DefaultKey, next, assigned, used);
+		}
+
+		// Pass 3: try defaults of other actions that those actions are not currently using.
+		for (var i = 0; i < ActionTable.Length; i++)
+		{
+			if (assigned[i])
+			{
+				continue;
+			}
+			for (var j = 0; j < ActionTable.Length; j++)
+			{
+				if (TryAssignFallback(i, ActionTable[j].DefaultKey, next, assigned, used))
+				{
+					break;
+				}
+			}
+		}
+
+		// Pass 4: all defaults are occupied, so use spare allowed keys.
+		for (var i = 0; i < ActionTable.Length; i++)
+		{
+			if (assigned[i])
+			{
+				continue;
+			}
+			for (var j = 0; j < FallbackKeys.Length && !assigned[i]; j++)
+			{
+				TryAssignFallback(i, FallbackKeys[j], next, assigned, used);
+			}
+		}
+
+		// Last resort: any remaining bindable key keeps the migration total.
+		for (var i = 0; i < ActionTable.Length; i++)
+		{
+			if (assigned[i])
+			{
+				continue;
+			}
+			foreach (Key candidate in Enum.GetValues(typeof(Key)))
+			{
+				if (TryAssignFallback(i, candidate, next, assigned, used))
+				{
+					break;
+				}
+			}
+		}
+
+		for (var i = 0; i < ActionTable.Length; i++)
+		{
+			Bindings[ActionTable[i].DefaultKey] = next[i];
+		}
+		BindingsChanged?.Invoke();
+		return true;
+	}
+
+	private static bool TryAssignFallback(int slot, Key key, Key[] next, bool[] assigned, HashSet<Key> used)
+	{
+		if (key == Key.None || used.Contains(key) || !IsBindableKey(key))
+		{
+			return false;
+		}
+		if (slot != JournalIndex && IsChordReservedKey(key))
+		{
+			return false;
+		}
+		next[slot] = key;
+		assigned[slot] = true;
+		used.Add(key);
+		return true;
+	}
+
 	public static CompanionRebindResult TryRebind(int index, Key newKey, out int swappedWithIndex)
 	{
 		swappedWithIndex = -1;
@@ -185,7 +371,7 @@ internal static class CompanionKeys
 		{
 			return CompanionRebindResult.RejectedInvalidKey;
 		}
-		if (!Enum.IsDefined(typeof(Key), newKey) || newKey == Key.None || newKey == Key.Escape)
+		if (!IsBindableKey(newKey))
 		{
 			return CompanionRebindResult.RejectedInvalidKey;
 		}

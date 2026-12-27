@@ -8,6 +8,7 @@ namespace QSB.Player;
 public class PlayerHUDMarker : HUDDistanceMarker
 {
 	private PlayerInfo _player;
+	private HUD.VoiceStatusIcon _microphone;
 	private bool _needsInitializing;
 	private bool _isReady;
 
@@ -35,7 +36,13 @@ public class PlayerHUDMarker : HUDDistanceMarker
 			return false;
 		}
 
-		if (!ServerSettingsManager.ShowPlayerNames)
+		var localPlayer = QSBPlayerManager.LocalPlayer;
+		if (localPlayer == null)
+		{
+			return false;
+		}
+
+		if (HUD.FinaleHud.Suppressed || !ServerSettingsManager.ShowPlayerNames)
 		{
 			return false;
 		}
@@ -43,8 +50,8 @@ public class PlayerHUDMarker : HUDDistanceMarker
 		return _player.IsReady &&
 		       !_player.IsDead &&
 		       _player.Visible &&
-		       _player.InDreamWorld == QSBPlayerManager.LocalPlayer.InDreamWorld && // TODO: check for same dreamworld zone
-		       _player.IsInMoon == QSBPlayerManager.LocalPlayer.IsInMoon &&
+		       _player.InDreamWorld == localPlayer.InDreamWorld && // TODO: check for same dreamworld zone
+		       _player.IsInMoon == localPlayer.IsInMoon &&
 		       !_player.IsInBramble && // TODO: players in the same bramble node should be able to see their markers
 		       ShouldBeVisibleEye();
 	}
@@ -57,6 +64,10 @@ public class PlayerHUDMarker : HUDDistanceMarker
 		}
 
 		var localPlayer = QSBPlayerManager.LocalPlayer;
+		if (localPlayer == null)
+		{
+			return false;
+		}
 
 		// Hide players who aren't in the mask sequence
 		if (_player.OnSolanumsWildRide != localPlayer.OnSolanumsWildRide)
@@ -93,10 +104,10 @@ public class PlayerHUDMarker : HUDDistanceMarker
 
 		if (localState
 			    is EyeState.InstrumentHunt
-			    or EyeState.JamSession
+			    or EyeState.JamSession or EyeState.BigBang
 		    && _player.EyeState
 			    is EyeState.InstrumentHunt
-				or EyeState.JamSession)
+				or EyeState.JamSession or EyeState.BigBang)
 		{
 			return true;
 		}
@@ -111,39 +122,67 @@ public class PlayerHUDMarker : HUDDistanceMarker
 			Initialize();
 		}
 
-		if (!_isReady || !_player.IsReady)
+		if (!_isReady)
 		{
 			return;
 		}
 
 		if (_canvasMarker != null)
 		{
+			var shouldBeVisible = ShouldBeVisible();
+			if (shouldBeVisible && _canvasMarker._mainTextField != null)
+			{
+				if (_microphone == null || !_microphone.Valid)
+					_microphone = new HUD.VoiceStatusIcon(_canvasMarker._mainTextField);
+				_microphone.Tick(_player.PlayerId);
+			}
+			else _microphone?.Hide();
 			var isVisible = _canvasMarker.IsVisible();
 
-			if (ShouldBeVisible() != isVisible)
+			if (shouldBeVisible != isVisible)
 			{
-				_canvasMarker.SetVisibility(ShouldBeVisible());
+				_canvasMarker.SetVisibility(shouldBeVisible);
 			}
 		}
 		else
 		{
-			DebugLog.ToConsole($"Warning - _canvasMarker for {_player} is null!", OWML.Common.MessageType.Warning);
+			_isReady = false;
+			_needsInitializing = true;
 		}
+	}
+
+	public void UpdateLabel(string playerName)
+	{
+		if (string.IsNullOrEmpty(playerName))
+		{
+			return;
+		}
+
+		_markerLabel = playerName.ToUpper();
+		_canvasMarker?.SetLabel(_markerLabel);
 	}
 
 	private void Initialize()
 	{
-		if (_player.Name == null)
+		if (_player == null || string.IsNullOrEmpty(_player.Name) || Locator.GetMarkerManager() == null)
 		{
-			DebugLog.ToConsole($"Error - {_player} has a null name!", OWML.Common.MessageType.Error);
-			_player.Name = "NULL";
+			_needsInitializing = true;
+			return;
 		}
 
+		_microphone = null;
 		_markerLabel = _player.Name.ToUpper();
+		base.InitCanvasMarker();
+
+		if (_canvasMarker == null)
+		{
+			_needsInitializing = true;
+			_isReady = false;
+			return;
+		}
+
 		_needsInitializing = false;
 		_isReady = true;
-
-		base.InitCanvasMarker();
 	}
 
 	public void Remove()

@@ -18,6 +18,10 @@ public class TimeSyncUI : MonoBehaviour, IAddComponentOnStart
 	private Text _text;
 	private float _startTime;
 	private bool _isSetUp;
+	private bool _desiredActive;
+	private TimeSyncType _desiredType;
+	private Enum _desiredReason;
+	private bool _willRenderSubscribed;
 	private TimeSyncType _currentType;
 	private Enum _currentReason;
 
@@ -26,35 +30,116 @@ public class TimeSyncUI : MonoBehaviour, IAddComponentOnStart
 		_instance = this;
 		enabled = false;
 
+		QSBSceneManager.OnPreSceneLoad += OnPreSceneLoad;
 		QSBSceneManager.OnUniverseSceneLoaded += OnUniverseSceneLoad;
+	}
+
+	private void OnPreSceneLoad(OWScene oldScene, OWScene newScene)
+	{
+		_isSetUp = false;
+		_desiredActive = false;
+		_desiredType = TimeSyncType.None;
+		_desiredReason = null;
+		_currentType = TimeSyncType.None;
+		_currentReason = null;
+		enabled = false;
+		SetWillRenderSubscribed(false);
+		_canvas = null;
+		_text = null;
 	}
 
 	private void OnUniverseSceneLoad(OWScene oldScene, OWScene newScene)
 	{
-		_isSetUp = true;
 		var obj = QSBWorldSync.GetUnityObject<SleepTimerUI>();
+		if (obj == null)
+		{
+			return;
+		}
+
 		_canvas = obj._canvas;
 		_text = obj._text;
+		_isSetUp = _canvas != null && _text != null;
+		if (!_isSetUp)
+		{
+			return;
+		}
+
 		_canvas.enabled = false;
 
-		var langController = QSBWorldSync.GetUnityObject<PauseMenuManager>().transform.GetChild(0).GetComponent<FontAndLanguageController>();
-		langController.AddTextElement(_text);
+		var pauseMenu = QSBWorldSync.GetUnityObject<PauseMenuManager>();
+		if (pauseMenu != null && pauseMenu.transform.childCount > 0)
+		{
+			var langController = pauseMenu.transform.GetChild(0).GetComponent<FontAndLanguageController>();
+			langController?.AddTextElement(_text);
+		}
+
+		if (_desiredActive)
+		{
+			StartTimeSync(_desiredType, _desiredReason);
+		}
 	}
 
 	public void OnDestroy()
 	{
+		QSBSceneManager.OnPreSceneLoad -= OnPreSceneLoad;
 		QSBSceneManager.OnUniverseSceneLoaded -= OnUniverseSceneLoad;
-		if (_canvas != null && _canvas.enabled)
+		SetWillRenderSubscribed(false);
+		if (_instance == this)
 		{
-			Canvas.willRenderCanvases -= OnWillRenderCanvases;
+			_instance = null;
 		}
 	}
 
-	public static void Start(TimeSyncType type, Enum reason) =>
-		Delay.RunWhen(() => _instance._isSetUp, () => _instance.StartTimeSync(type, reason));
+	private void SetWillRenderSubscribed(bool subscribe)
+	{
+		if (subscribe == _willRenderSubscribed)
+		{
+			return;
+		}
 
-	public static void Stop() =>
-		Delay.RunWhen(() => _instance._isSetUp, () => _instance.EndTimeSync());
+		if (subscribe)
+		{
+			Canvas.willRenderCanvases += OnWillRenderCanvases;
+		}
+		else
+		{
+			Canvas.willRenderCanvases -= OnWillRenderCanvases;
+		}
+
+		_willRenderSubscribed = subscribe;
+	}
+
+	public static void Start(TimeSyncType type, Enum reason)
+	{
+		if (_instance == null)
+		{
+			return;
+		}
+
+		_instance._desiredActive = true;
+		_instance._desiredType = type;
+		_instance._desiredReason = reason;
+		if (_instance._isSetUp)
+		{
+			_instance.StartTimeSync(type, reason);
+		}
+	}
+
+	public static void Stop()
+	{
+		if (_instance == null)
+		{
+			return;
+		}
+
+		_instance._desiredActive = false;
+		_instance._desiredType = TimeSyncType.None;
+		_instance._desiredReason = null;
+		if (_instance._isSetUp)
+		{
+			_instance.EndTimeSync();
+		}
+	}
 
 	private void StartTimeSync(TimeSyncType type, Enum reason)
 	{
@@ -68,39 +153,62 @@ public class TimeSyncUI : MonoBehaviour, IAddComponentOnStart
 		_currentReason = reason;
 		_startTime = Time.timeSinceLevelLoad;
 		enabled = true;
-		_canvas.enabled = true;
-		Canvas.willRenderCanvases += OnWillRenderCanvases;
+		if (_canvas != null)
+		{
+			_canvas.enabled = true;
+		}
+		SetWillRenderSubscribed(true);
 
 		// silly hack that shouldnt be in the ui component but oh well
-		Locator.GetPlayerTransform().GetComponent<PlayerResources>()._invincible = true;
-		Locator.GetDeathManager()._invincible = true;
-		var shipTransform = Locator.GetShipTransform();
-		if (shipTransform)
+		var playerResources = Locator.GetPlayerTransform()?.GetComponent<PlayerResources>();
+		if (playerResources != null)
 		{
-			shipTransform.GetComponentInChildren<ShipDamageController>()._invincible = true;
+			playerResources._invincible = true;
+		}
+		var deathManager = Locator.GetDeathManager();
+		if (deathManager != null)
+		{
+			deathManager._invincible = true;
+		}
+		var shipDamage = Locator.GetShipTransform()?.GetComponentInChildren<ShipDamageController>();
+		if (shipDamage != null)
+		{
+			shipDamage._invincible = true;
 		}
 	}
 
 	private void EndTimeSync()
 	{
 		_currentType = TimeSyncType.None;
+		_currentReason = null;
 		enabled = false;
-		_canvas.enabled = false;
-		Canvas.willRenderCanvases -= OnWillRenderCanvases;
+		if (_canvas != null)
+		{
+			_canvas.enabled = false;
+		}
+		SetWillRenderSubscribed(false);
 
 		// silly hack that shouldnt be in the ui component but oh well
-		Locator.GetPlayerTransform().GetComponent<PlayerResources>()._invincible = false;
-		Locator.GetDeathManager()._invincible = false;
-		var shipTransform = Locator.GetShipTransform();
-		if (shipTransform)
+		var playerResources = Locator.GetPlayerTransform()?.GetComponent<PlayerResources>();
+		if (playerResources != null)
 		{
-			shipTransform.GetComponentInChildren<ShipDamageController>()._invincible = false;
+			playerResources._invincible = false;
+		}
+		var deathManager = Locator.GetDeathManager();
+		if (deathManager != null)
+		{
+			deathManager._invincible = false;
+		}
+		var shipDamage = Locator.GetShipTransform()?.GetComponentInChildren<ShipDamageController>();
+		if (shipDamage != null)
+		{
+			shipDamage._invincible = false;
 		}
 	}
 
 	private void OnWillRenderCanvases()
 	{
-		if (!_isSetUp)
+		if (!_isSetUp || _text == null || _currentReason == null)
 		{
 			return;
 		}

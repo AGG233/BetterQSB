@@ -35,7 +35,9 @@ public class WakeUpSync : MonoBehaviour, IAddComponentOnStart
 	private float _sendTimer;
 	private float _serverTime;
 	private int _serverLoopCount;
+	private OWCamera _disabledCamera;
 	public bool HasWokenUp;
+	private bool _wakeRequested;
 
 	/// <summary>
 	/// loop count the server is in. only meaningful on non-hosts, and only after
@@ -45,22 +47,35 @@ public class WakeUpSync : MonoBehaviour, IAddComponentOnStart
 	public bool HasReceivedServerLoopCount { get; private set; }
 	internal bool HasSharedCurrentLoop { get; private set; }
 
-	public void OnDisconnect()
+	private void ResetLocalSyncState()
 	{
 		OWTime.SetTimeScale(1f);
 		OWTime.SetMaxDeltaTime(0.06666667f);
-		Locator.GetActiveCamera().enabled = true;
+		if (_disabledCamera != null)
+		{
+			_disabledCamera.enabled = true;
+			_disabledCamera = null;
+		}
+		var activeCamera = Locator.GetActiveCamera();
+		if (activeCamera != null)
+		{
+			activeCamera.enabled = true;
+		}
+		_serverTime = 0f;
 		CurrentState = State.NotLoaded;
 		CurrentReason = null;
 		HasReceivedServerLoopCount = false;
+		_wakeRequested = false;
 		HasSharedCurrentLoop = false;
 
 		Physics.SyncTransforms();
 		SpinnerUI.Hide();
 		TimeSyncUI.Stop();
 
-		QSBInputManager.Instance.SetInputsEnabled(true);
+		QSBInputManager.Instance?.SetInputsEnabled(true);
 	}
+
+	public void OnDisconnect() => ResetLocalSyncState();
 
 	public void Start()
 	{
@@ -105,9 +120,8 @@ public class WakeUpSync : MonoBehaviour, IAddComponentOnStart
 
 	private void OnSceneLoaded(OWScene oldScene, OWScene newScene, bool isInUniverse)
 	{
+		ResetLocalSyncState();
 		HasWokenUp = false;
-		HasSharedCurrentLoop = false;
-		HasReceivedServerLoopCount = false;
 		if (isInUniverse)
 		{
 			if (newScene == OWScene.EyeOfTheUniverse)
@@ -154,7 +168,7 @@ public class WakeUpSync : MonoBehaviour, IAddComponentOnStart
 				// dont bother sleeping, just wake up
 				if (!HasWokenUp)
 				{
-					Delay.RunWhen(() => QSBWorldSync.AllObjectsReady, WakeUp);
+					ScheduleWake();
 				}
 			}
 		}
@@ -178,7 +192,7 @@ public class WakeUpSync : MonoBehaviour, IAddComponentOnStart
 
 	private void WakeUpOrSleep()
 	{
-		if (CurrentState == State.NotLoaded)
+		if (CurrentState == State.NotLoaded || !HasReceivedServerLoopCount)
 		{
 			return;
 		}
@@ -209,7 +223,7 @@ public class WakeUpSync : MonoBehaviour, IAddComponentOnStart
 			// should only happen from Init so we gotta wait
 			if (!HasWokenUp)
 			{
-				Delay.RunWhen(() => QSBWorldSync.AllObjectsReady, WakeUp);
+				ScheduleWake();
 			}
 		}
 	}
@@ -229,13 +243,28 @@ public class WakeUpSync : MonoBehaviour, IAddComponentOnStart
 		}
 
 		DebugLog.DebugWrite($"START FASTFORWARD (Target:{_serverTime} Current:{Time.timeSinceLevelLoad})", MessageType.Info);
-		if (Locator.GetActiveCamera() != null)
+		if (OWTime.IsPaused(OWTime.PauseType.Sleeping))
 		{
-			Locator.GetActiveCamera().enabled = false;
+			OWTime.Unpause(OWTime.PauseType.Sleeping);
+		}
+		if (OWTime.IsPaused(OWTime.PauseType.Menu))
+		{
+			OWTime.Unpause(OWTime.PauseType.Menu);
+		}
+		if (OWTime.IsPaused(OWTime.PauseType.Reading))
+		{
+			OWTime.Unpause(OWTime.PauseType.Reading);
+		}
+
+		var activeCamera = Locator.GetActiveCamera();
+		if (activeCamera != null)
+		{
+			activeCamera.enabled = false;
+			_disabledCamera = activeCamera;
 		}
 
 		//OWInput.ChangeInputMode(InputMode.None);
-		QSBInputManager.Instance.SetInputsEnabled(false);
+		QSBInputManager.Instance?.SetInputsEnabled(false);
 
 		CurrentState = State.FastForwarding;
 		CurrentReason = reason;
@@ -253,10 +282,15 @@ public class WakeUpSync : MonoBehaviour, IAddComponentOnStart
 		}
 
 		DebugLog.DebugWrite($"START PAUSING (Target:{_serverTime} Current:{Time.timeSinceLevelLoad})", MessageType.Info);
-		Locator.GetActiveCamera().enabled = false;
+		var activeCamera = Locator.GetActiveCamera();
+		if (activeCamera != null)
+		{
+			activeCamera.enabled = false;
+			_disabledCamera = activeCamera;
+		}
 
 		//OWInput.ChangeInputMode(InputMode.None);
-		QSBInputManager.Instance.SetInputsEnabled(false);
+		QSBInputManager.Instance?.SetInputsEnabled(false);
 
 		OWTime.SetTimeScale(0f);
 		CurrentState = State.Pausing;
@@ -270,7 +304,16 @@ public class WakeUpSync : MonoBehaviour, IAddComponentOnStart
 	{
 		OWTime.SetTimeScale(1f);
 		OWTime.SetMaxDeltaTime(0.06666667f);
-		Locator.GetActiveCamera().enabled = true;
+		if (_disabledCamera != null)
+		{
+			_disabledCamera.enabled = true;
+			_disabledCamera = null;
+		}
+		var activeCamera = Locator.GetActiveCamera();
+		if (activeCamera != null)
+		{
+			activeCamera.enabled = true;
+		}
 		CurrentState = State.Loaded;
 		CurrentReason = null;
 
@@ -279,18 +322,36 @@ public class WakeUpSync : MonoBehaviour, IAddComponentOnStart
 		SpinnerUI.Hide();
 		TimeSyncUI.Stop();
 		new RequestStateResyncMessage().Send();
-		RespawnOnDeath.Instance.Init();
+		RespawnOnDeath.Instance?.Init();
 
-		QSBInputManager.Instance.SetInputsEnabled(true);
+		QSBInputManager.Instance?.SetInputsEnabled(true);
 
 		if (!HasWokenUp)
 		{
-			WakeUp();
+			ScheduleWake();
 		}
 	}
 
-	private void WakeUp()
-		=> Locator.GetPlayerCamera().GetComponent<PlayerCameraEffectController>().WakeUp();
+	private void ScheduleWake()
+	{
+		if (_wakeRequested || HasWokenUp || QSBSceneManager.CurrentScene != OWScene.SolarSystem) return;
+		_wakeRequested = true;
+		var revision = QSBSceneManager.SceneRevision;
+		bool Stale() => this == null || QSBSceneManager.SceneRevision != revision
+			|| !QSBCore.IsInMultiplayer || HasWokenUp || CurrentState != State.Loaded;
+		Delay.RunWhen(() => Stale() || (QSBWorldSync.AllObjectsReady && Locator.GetPlayerCamera() != null), () =>
+		{
+			if (this == null || revision != QSBSceneManager.SceneRevision) return;
+			if (Stale())
+			{
+				_wakeRequested = false;
+				return;
+			}
+			var effects = Locator.GetPlayerCamera().GetComponent<PlayerCameraEffectController>();
+			if (effects == null) { _wakeRequested = false; return; }
+			effects.WakeUp();
+		});
+	}
 
 	public void Update()
 	{
@@ -373,9 +434,11 @@ public class WakeUpSync : MonoBehaviour, IAddComponentOnStart
 
 		if (CurrentState == State.FastForwarding && (FastForwardReason)CurrentReason == FastForwardReason.TooFarBehind)
 		{
-			if (Locator.GetPlayerCamera() != null && !Locator.GetPlayerCamera().enabled)
+			var playerCamera = Locator.GetPlayerCamera();
+			if (playerCamera != null && playerCamera.enabled)
 			{
-				Locator.GetPlayerCamera().enabled = false;
+				playerCamera.enabled = false;
+				_disabledCamera = playerCamera;
 			}
 
 			var diff = _serverTime - Time.timeSinceLevelLoad;
@@ -445,7 +508,9 @@ public class WakeUpSync : MonoBehaviour, IAddComponentOnStart
 
 		if (CurrentState == State.FastForwarding && (FastForwardReason)CurrentReason == FastForwardReason.TooFarBehind)
 		{
-			if (Time.timeSinceLevelLoad >= _serverTime)
+			if (Time.timeSinceLevelLoad >= _serverTime
+				|| serverState is ServerState.WaitingForAllPlayersToDie or ServerState.Credits
+				|| (HasReceivedServerLoopCount && _serverLoopCount != PlayerData.LoadLoopCount()))
 			{
 				ResetTimeScale();
 			}
@@ -459,6 +524,11 @@ public class WakeUpSync : MonoBehaviour, IAddComponentOnStart
 
 	private void CheckTimeDifference()
 	{
+		if (!HasReceivedServerLoopCount)
+		{
+			return;
+		}
+
 		var diff = GetTimeDifference();
 
 		if (diff is > PauseOrFastForwardThreshold or < -PauseOrFastForwardThreshold)
@@ -466,6 +536,11 @@ public class WakeUpSync : MonoBehaviour, IAddComponentOnStart
 			WakeUpOrSleep();
 			return;
 		}
+
+		// The first clock packet can arrive after Init with no drift to correct.
+		if (!HasWokenUp && _serverLoopCount == PlayerData.LoadLoopCount()
+			&& ServerStateManager.Instance.GetServerState() == ServerState.InSolarSystem)
+			ScheduleWake();
 
 		var mappedTimescale = diff.Map(-PauseOrFastForwardThreshold, PauseOrFastForwardThreshold, 1 + TimescaleBounds, 1 - TimescaleBounds, true);
 		if (mappedTimescale > 100f)

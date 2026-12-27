@@ -15,6 +15,7 @@ public static class QSBPatchManager
 
 	private static readonly List<QSBPatch> _patchList = new();
 	private static readonly List<QSBPatchTypes> _patchedTypes = new();
+	internal static bool IsActive(QSBPatchTypes type) => _patchedTypes.Contains(type);
 
 	public static Dictionary<QSBPatchTypes, Harmony> TypeToInstance = new();
 

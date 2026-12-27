@@ -1,4 +1,5 @@
 using Mirror;
+using QSB.EyeOfTheUniverse.MultiplayerFinale;
 using QSB.HelmetRadio;
 using QSB.Inputs;
 using QSB.Player;
@@ -32,6 +33,8 @@ internal static class CompanionSession
 	private const string ActiveKey = "QSB.Companion.Active";
 	private static readonly Dictionary<uint, bool> Roles = new();
 	private static bool? _sent;
+	private static bool? _confirmedRole;
+	private static float _nextRoleRetryAt;
 	private static bool _warned;
 
 	public static uint LocalId => PlayerTransformSync.LocalInstance != null ? PlayerTransformSync.LocalInstance.netId : 0;
@@ -48,8 +51,39 @@ internal static class CompanionSession
 	public static bool BlockShortcuts => Modal || FinaleActive;
 	public static bool IsCompanion(uint id) => id != 0 && (id == LocalId ? Enabled : Roles.TryGetValue(id, out var value) && value);
 
-	private static string JourneyKey => "QSB.Journey." + (QSBCore.ProfileManager is QSBStandaloneProfileManager standalone
-		? standalone.currentProfile?.profileName : (QSBCore.ProfileManager as QSBMSStoreProfileManager)?.userDisplayName);
+	private static string JourneyKey
+	{
+		get
+		{
+			if (QSBCore.ProfileManager is QSBStandaloneProfileManager standalone)
+			{
+				var stableId = standalone.GetOrCreateCompanionProfileId();
+				if (!string.IsNullOrEmpty(stableId))
+				{
+					var newKey = "QSB.Journey." + stableId;
+					if (!PlayerPrefs.HasKey(newKey))
+					{
+						var legacyName = standalone.currentProfile?.profileName;
+						if (!string.IsNullOrEmpty(legacyName))
+						{
+							var legacyKey = "QSB.Journey." + legacyName;
+							var legacyVal = PlayerPrefs.GetString(legacyKey);
+							if (!string.IsNullOrEmpty(legacyVal))
+							{
+								PlayerPrefs.SetString(newKey, legacyVal);
+								PlayerPrefs.Save();
+							}
+						}
+					}
+					return newKey;
+				}
+				var name = standalone.currentProfile?.profileName;
+				return "QSB.Journey." + (string.IsNullOrEmpty(name) ? "default" : name);
+			}
+			var msName = (QSBCore.ProfileManager as QSBMSStoreProfileManager)?.userDisplayName;
+			return "QSB.Journey." + (string.IsNullOrEmpty(msName) ? "default" : msName);
+		}
+	}
 
 	public static void NewJourney()
 	{
@@ -74,6 +108,10 @@ internal static class CompanionSession
 			if (NetworkServer.active) return; // Local loopback may contain an earlier role.
 			JourneyId = snapshot.Journey;
 			Roles[snapshot.Player] = snapshot.Enabled;
+			if (snapshot.Player == LocalId)
+			{
+				_confirmedRole = snapshot.Enabled;
+			}
 		});
 		HelmetRadioManager.Register();
 		RadioEnvironment.Register();
@@ -109,11 +147,16 @@ internal static class CompanionSession
 	public static void Tick()
 	{
 		if (!NetworkClient.active || LocalId == 0) return;
-		if (_sent != Enabled)
+		var needRetry = !NetworkServer.active
+			&& (string.IsNullOrEmpty(JourneyId) || _confirmedRole != Enabled)
+			&& Time.unscaledTime >= _nextRoleRetryAt;
+		if (_sent != Enabled || needRetry)
 		{
 			_sent = Enabled;
+			_nextRoleRetryAt = Time.unscaledTime + 1.5f;
 			NetworkClient.Send(new RoleRequest { Enabled = Enabled });
 		}
+		if (QSBWorldSync.AllObjectsReady) CampfireArrival.NotifyFailure();
 		if (!QSBWorldSync.AllObjectsReady || !Enabled || FinaleActive)
 		{
 			_warned = false;
@@ -128,6 +171,9 @@ internal static class CompanionSession
 	public static void ResetSession()
 	{
 		QSBPlayerManager.OnRemovePlayer -= Remove;
+		HUD.FinaleHud.ResetSession();
+		CampfireArrival.ResetSession();
+		QSBInflationTrigger.ClearMemorial();
 		HelmetRadioManager.ResetSession();
 		RadioEnvironment.ResetSession();
 		RadioBeacon.ResetSession();
@@ -135,9 +181,12 @@ internal static class CompanionSession
 		SpectateManager.ResetSession();
 		PlayerStatusHUD.ResetSession();
 		VoiceCodec.Reset();
+		KnowledgeProgressPolicy.ResetConversationSandbox();
 		Roles.Clear();
 		JourneyId = null;
 		_sent = null;
+		_confirmedRole = null;
+		_nextRoleRetryAt = 0f;
 		_warned = false;
 	}
 }

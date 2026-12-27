@@ -28,6 +28,11 @@ public class ConversationPatches : QSBPatch
 	[HarmonyPatch(typeof(CharacterDialogueTree), nameof(CharacterDialogueTree.StartConversation))]
 	public static void CharacterDialogueTree_StartConversation(CharacterDialogueTree __instance)
 	{
+		if (Companion.KnowledgeProgressPolicy.SuppressLocal && QSBSceneManager.CurrentScene != OWScene.EyeOfTheUniverse)
+		{
+			Companion.KnowledgeProgressPolicy.BeginCompanionConversation();
+		}
+
 		var worldObject = __instance.GetWorldObject<QSBCharacterDialogueTree>();
 
 		QSBPlayerManager.LocalPlayer.CurrentCharacterDialogueTree = worldObject;
@@ -54,6 +59,13 @@ public class ConversationPatches : QSBPatch
 		QSBPlayerManager.LocalPlayer.CurrentCharacterDialogueTree = null;
 		ConversationManager.Instance.CloseBoxPlayer();
 		return true;
+	}
+
+	[HarmonyPostfix]
+	[HarmonyPatch(typeof(CharacterDialogueTree), nameof(CharacterDialogueTree.EndConversation))]
+	public static void CharacterDialogueTree_EndConversation_Postfix()
+	{
+		Companion.KnowledgeProgressPolicy.EndCompanionConversation();
 	}
 
 	[HarmonyPrefix]
@@ -87,6 +99,13 @@ public class ConversationPatches : QSBPatch
 	[HarmonyPatch(typeof(RemoteDialogueTrigger), nameof(RemoteDialogueTrigger.ConversationTriggered))]
 	public static bool ConversationTriggeredReplacement(RemoteDialogueTrigger __instance, out bool __result, out RemoteDialogueTrigger.RemoteDialogueCondition dialogue)
 	{
+		if (Companion.KnowledgeProgressPolicy.SuppressLocal)
+		{
+			dialogue = default;
+			__result = false;
+			return false;
+		}
+
 		dialogue = default;
 		var dialogueIndex = -1;
 		for (var i = 0; i < __instance._listDialogues.Length; i++)
@@ -149,7 +168,7 @@ public class ConversationPatches : QSBPatch
 	[HarmonyPatch(typeof(GameSave), nameof(GameSave.SetPersistentCondition))]
 	public static void SetPersistentCondition(string condition, bool state)
 	{
-		if (Remote || Companion.KnowledgeProgressPolicy.SuppressCondition(condition)) return;
+		if (Remote || Companion.KnowledgeProgressPolicy.SuppressCondition(condition, persistent: true)) return;
 
 		new PersistentConditionMessage(condition, state).Send();
 	}

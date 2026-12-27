@@ -29,6 +29,11 @@ public class PlayerDataPatches : QSBPatch
 	[HarmonyPatch(nameof(PlayerData.SaveCurrentGame))]
 	public static bool SaveCurrentGame()
 	{
+		if (PlayerData._currentGameSave == null)
+		{
+			return false;
+		}
+
 		PlayerData._currentGameSave.version = Application.version;
 		QSBCore.ProfileManager.SaveGame(PlayerData._currentGameSave, null, null, null);
 		return false;

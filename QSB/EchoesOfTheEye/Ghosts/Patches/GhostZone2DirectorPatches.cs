@@ -1,4 +1,4 @@
-﻿using HarmonyLib;
+using HarmonyLib;
 using QSB.EchoesOfTheEye.Ghosts.Actions;
 using QSB.EchoesOfTheEye.Ghosts.Messages;
 using QSB.EchoesOfTheEye.Ghosts.WorldObjects;
@@ -15,31 +15,11 @@ public class GhostZone2DirectorPatches : QSBPatch
 {
 	public override QSBPatchTypes Type => QSBPatchTypes.OnClientConnect;
 
-	[HarmonyReversePatch]
-	[HarmonyPatch(typeof(GhostDirector), nameof(GhostDirector.Awake))]
-	public static void GhostDirector_Awake_Stub(object instance) { }
-
-	[HarmonyPrefix]
+	[HarmonyPostfix]
 	[HarmonyPatch(typeof(GhostZone2Director), nameof(GhostZone2Director.Awake))]
-	public static bool Awake(GhostZone2Director __instance)
+	public static void Awake(GhostZone2Director __instance)
 	{
-		if (!QSBWorldSync.AllObjectsReady)
-		{
-			return true;
-		}
-
-		GhostDirector_Awake_Stub(__instance);
-
-		QSBGhostZone2Director.ElevatorsStatus = new QSBGhostZone2Director.ElevatorStatus[__instance._elevators.Length];
-		for (var j = 0; j < __instance._elevators.Length; j++)
-		{
-			QSBGhostZone2Director.ElevatorsStatus[j].elevatorPair = __instance._elevators[j];
-			QSBGhostZone2Director.ElevatorsStatus[j].activated = false;
-			QSBGhostZone2Director.ElevatorsStatus[j].deactivated = false;
-			QSBGhostZone2Director.ElevatorsStatus[j].lightsDeactivated = false;
-		}
-
-		return false;
+		QSBGhostZone2Director.ResetElevatorStatus(__instance);
 	}
 
 	[HarmonyReversePatch]
@@ -50,6 +30,8 @@ public class GhostZone2DirectorPatches : QSBPatch
 	[HarmonyPatch(typeof(GhostZone2Director), nameof(GhostZone2Director.OnDestroy))]
 	public static bool OnDestroy(GhostZone2Director __instance)
 	{
+		QSBGhostZone2Director.ElevatorsStatus = null;
+
 		if (!QSBWorldSync.AllObjectsReady)
 		{
 			return true;
@@ -57,16 +39,45 @@ public class GhostZone2DirectorPatches : QSBPatch
 
 		GhostDirector_OnDestroy_Stub(__instance);
 
-		__instance._lightsProjector.OnProjectorExtinguished -= __instance.OnLightsExtinguished;
-		__instance._undergroundVolume.OnEntry -= __instance.OnEnterUnderground;
-		__instance._undergroundVolume.OnExit -= __instance.OnExitUnderground;
-		__instance._finalTotem.OnRinging -= __instance.OnAlarmRinging;
-		for (int i = 0; i < __instance._cityGhosts.Length; i++)
+		if (__instance._lightsProjector != null)
 		{
-			__instance._cityGhosts[i].GetWorldObject<QSBGhostBrain>().OnIdentifyIntruder -= GhostManager.CustomOnCityGhostsIdentifiedIntruder;
+			__instance._lightsProjector.OnProjectorExtinguished -= __instance.OnLightsExtinguished;
+		}
+		if (__instance._undergroundVolume != null)
+		{
+			__instance._undergroundVolume.OnEntry -= __instance.OnEnterUnderground;
+			__instance._undergroundVolume.OnExit -= __instance.OnExitUnderground;
+		}
+		if (__instance._raftDockVolume != null)
+		{
+			__instance._raftDockVolume.OnEntry -= __instance.OnEnterRaftZone;
+			__instance._raftDockVolume.OnExit -= __instance.OnExitRaftZone;
+		}
+		if (__instance._upperTowerEscapeVolume != null)
+		{
+			__instance._upperTowerEscapeVolume.OnEntry -= __instance.OnEscapingToTower;
+		}
+		GlobalMessenger.RemoveListener("ExitDreamWorld", __instance.OnLeavingDreamworld);
+		if (__instance._finalTotem != null)
+		{
+			__instance._finalTotem.OnRinging -= __instance.OnAlarmRinging;
+		}
+		if (__instance._cityGhosts != null)
+		{
+			for (int i = 0; i < __instance._cityGhosts.Length; i++)
+			{
+				var brain = __instance._cityGhosts[i]?.GetWorldObject<QSBGhostBrain>();
+				if (brain != null)
+				{
+					brain.OnIdentifyIntruder -= GhostManager.CustomOnCityGhostsIdentifiedIntruder;
+				}
+			}
 		}
 
-		__instance._ghostTutorialArrival.OnEntry -= __instance.OnStartGhostTutorial;
+		if (__instance._ghostTutorialArrival != null)
+		{
+			__instance._ghostTutorialArrival.OnEntry -= __instance.OnStartGhostTutorial;
+		}
 
 		return false;
 	}
@@ -80,21 +91,33 @@ public class GhostZone2DirectorPatches : QSBPatch
 			return true;
 		}
 
+		if (__instance._lightsProjectorExtinguished && __instance._ghostsAreAwake && !__instance._ghostsAlerted && Time.time >= __instance._ghostAlertTime)
+		{
+			__instance._ghostHowlAudioSource.PlayOneShot(AudioType.Ghost_SomeoneIsInHereHowl, 1f);
+			__instance._ghostsAlerted = true;
+		}
+
+		if (__instance._lightsProjectorExtinguished && __instance._playerIdentifiedOnRaftDock
+			&& __instance._cityGhosts.Length > 1 && __instance._raftProjector != null
+			&& (__instance._cityGhosts[1].GetCurrentActionName() == GhostAction.Name.Stalk
+				|| __instance._cityGhosts[1].GetCurrentActionName() == GhostAction.Name.Chase))
+		{
+			__instance._raftProjector.SetLit(false);
+		}
+
 		if (!QSBCore.IsHost)
 		{
 			return false;
 		}
 
-		if (__instance._lightsProjectorExtinguished)
+		if (__instance._lightsProjectorExtinguished && QSBGhostZone2Director.ElevatorsStatus != null)
 		{
-			if (__instance._ghostsAreAwake && !__instance._ghostsAlerted && Time.time >= __instance._ghostAlertTime)
-			{
-				__instance._ghostHowlAudioSource.PlayOneShot(AudioType.Ghost_SomeoneIsInHereHowl, 1f);
-				__instance._ghostsAlerted = true;
-			}
-
 			for (var i = 0; i < QSBGhostZone2Director.ElevatorsStatus.Length; i++)
 			{
+				if (QSBGhostZone2Director.ElevatorsStatus[i].elevatorAction == null)
+				{
+					continue;
+				}
 				if (!QSBGhostZone2Director.ElevatorsStatus[i].activated && QSBGhostZone2Director.ElevatorsStatus[i].elevatorAction.reachedEndOfPath)
 				{
 					QSBGhostZone2Director.ElevatorsStatus[i].ghostController.SetNodeMap(QSBGhostZone2Director.ElevatorsStatus[i].elevatorPair.nodeMap);
@@ -117,7 +140,7 @@ public class GhostZone2DirectorPatches : QSBPatch
 						QSBGhostZone2Director.ElevatorsStatus[i].ghostController.SetNodeMap(__instance._undercityNodeMap);
 					}
 
-					if (i == 1)
+					if (i == 1 && QSBGhostZone2Director.ElevatorsStatus[i].ghostController != null && __instance._teleportNode != null)
 					{
 						QSBGhostZone2Director.ElevatorsStatus[i].ghostController.gameObject.GetComponent<Transform>().position = __instance._teleportNode.position;
 					}
@@ -143,13 +166,33 @@ public class GhostZone2DirectorPatches : QSBPatch
 	[HarmonyPatch(typeof(GhostZone2Director), nameof(GhostZone2Director.OnStartGhostTutorial))]
 	public static bool OnStartGhostTutorial(GhostZone2Director __instance, GameObject hitObj)
 	{
-		if (__instance._lightsProjectorExtinguished && hitObj.CompareTag("PlayerDetector") && !__instance._ghostTutorialElevator.isAtTop)
+		if (!QSBWorldSync.AllObjectsReady)
 		{
+			return true;
+		}
+		if (hitObj == null || __instance._ghostTutorialElevator == null)
+		{
+			return false;
+		}
+
+		if (__instance._lightsProjectorExtinguished
+			&& hitObj.CompareTag("PlayerDetector")
+			&& !__instance._ghostTutorialElevator.isAtTop
+			&& !__instance._ghostTutorialElevator.isMoving)
+		{
+			if (!QSBCore.IsHost)
+			{
+				new Zone2ElevatorStateMessage(-1, Zone2ElevatorState.TutorialElevator) { To = 0 }.Send();
+				return false;
+			}
 			__instance._ghostTutorialElevator.GoToDestination(1);
 			new Zone2ElevatorStateMessage(-1, Zone2ElevatorState.TutorialElevator).Send();
-			for (var i = 0; i < __instance._cityGhosts.Length; i++)
+			if (__instance._cityGhosts != null)
 			{
-				__instance._cityGhosts[i].EscalateThreatAwareness(GhostData.ThreatAwareness.IntruderConfirmed);
+				for (var i = 0; i < __instance._cityGhosts.Length; i++)
+				{
+					__instance._cityGhosts[i]?.EscalateThreatAwareness(GhostData.ThreatAwareness.IntruderConfirmed);
+				}
 			}
 		}
 
@@ -174,17 +217,7 @@ public class GhostZone2DirectorPatches : QSBPatch
 		__instance._lightsProjectorExtinguished = true;
 		__instance.WakeGhosts();
 
-		if (QSBGhostZone2Director.ElevatorsStatus == null)
-		{
-			QSBGhostZone2Director.ElevatorsStatus = new QSBGhostZone2Director.ElevatorStatus[__instance._elevators.Length];
-			for (var j = 0; j < __instance._elevators.Length; j++)
-			{
-				QSBGhostZone2Director.ElevatorsStatus[j].elevatorPair = __instance._elevators[j];
-				QSBGhostZone2Director.ElevatorsStatus[j].activated = false;
-				QSBGhostZone2Director.ElevatorsStatus[j].deactivated = false;
-				QSBGhostZone2Director.ElevatorsStatus[j].lightsDeactivated = false;
-			}
-		}
+		QSBGhostZone2Director.ResetElevatorStatus(__instance);
 
 		DebugLog.DebugWrite($"ESCALATE THREAT AWARENESS");
 		for (var i = 0; i < __instance._directedGhosts.Length; i++)
@@ -200,9 +233,9 @@ public class GhostZone2DirectorPatches : QSBPatch
 			DebugLog.DebugWrite($"- fade light down");
 			QSBGhostZone2Director.ElevatorsStatus[j].elevatorPair.elevator.topLight.FadeTo(0f, 0.2f);
 			DebugLog.DebugWrite($"- get action");
-			QSBGhostZone2Director.ElevatorsStatus[j].elevatorAction = (QSBElevatorWalkAction)__instance._elevators[j].ghost.GetWorldObject<QSBGhostBrain>().GetAction(GhostAction.Name.ElevatorWalk);
+			QSBGhostZone2Director.ElevatorsStatus[j].elevatorAction = __instance._elevators[j].ghost?.GetWorldObject<QSBGhostBrain>()?.GetAction(GhostAction.Name.ElevatorWalk) as QSBElevatorWalkAction;
 			DebugLog.DebugWrite($"- CallToUseElevator on action");
-			QSBGhostZone2Director.ElevatorsStatus[j].elevatorAction.CallToUseElevator();
+			QSBGhostZone2Director.ElevatorsStatus[j].elevatorAction?.CallToUseElevator();
 			DebugLog.DebugWrite($"- get ghost controller");
 			QSBGhostZone2Director.ElevatorsStatus[j].ghostController = QSBGhostZone2Director.ElevatorsStatus[j].elevatorPair.ghost.GetComponent<GhostController>();
 		}
@@ -218,12 +251,29 @@ public class GhostZone2DirectorPatches : QSBPatch
 	[HarmonyPatch(typeof(GhostZone2Director), nameof(GhostZone2Director.OnAlarmRinging))]
 	public static bool OnAlarmRinging(GhostZone2Director __instance)
 	{
+		if (!QSBWorldSync.AllObjectsReady)
+		{
+			return true;
+		}
+		if (!QSBCore.IsHost || __instance._undergroundGhosts == null || __instance._finalTotem == null)
+		{
+			return false;
+		}
+
+		var totemPos = __instance._finalTotem.transform.position;
+		var closestPlayer = QSBPlayerManager.GetClosestPlayerToWorldPoint(totemPos, true);
+		if (closestPlayer == null)
+		{
+			return false;
+		}
+
 		foreach (var ghost in __instance._undergroundGhosts)
 		{
-			var qsbGhost = ghost.GetWorldObject<QSBGhostBrain>();
-			var totemPos = __instance._finalTotem.transform.position;
-			var closestPlayer = QSBPlayerManager.GetClosestPlayerToWorldPoint(totemPos, true);
-			qsbGhost.HintPlayerLocation(totemPos, 0, qsbGhost._data.players[closestPlayer]);
+			var qsbGhost = ghost?.GetWorldObject<QSBGhostBrain>();
+			if (qsbGhost?._data?.players != null && qsbGhost._data.players.TryGetValue(closestPlayer, out var playerData))
+			{
+				qsbGhost.HintPlayerLocation(totemPos, 0, playerData);
+			}
 		}
 
 		return false;

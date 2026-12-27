@@ -1,5 +1,6 @@
-﻿using Cysharp.Threading.Tasks;
+using Cysharp.Threading.Tasks;
 using GhostEnums;
+using QSB.EchoesOfTheEye.Ghosts.Actions;
 using QSB.EchoesOfTheEye.Ghosts.Messages;
 using QSB.Messaging;
 using QSB.Player;
@@ -256,6 +257,14 @@ public class QSBGhostBrain : WorldObject<GhostBrain>, IGhostObject
 		AttachedObject._controller.GetWorldObject<QSBGhostController>().StopFacing();
 		AttachedObject._controller.ExtinguishLantern();
 		AttachedObject._controller.GetCollider().GetComponent<OWCollider>().SetActivation(false);
+		if (_currentAction is QSBGrabAction grabAction)
+		{
+			grabAction.ReleaseGrabbedPlayer();
+		}
+		if (AttachedObject._controller.GetGrabController().TryGetWorldObject<QSBGhostGrabController>(out var grabController))
+		{
+			grabController.CancelActiveGrab();
+		}
 		AttachedObject._controller.GetGrabController().ReleasePlayer();
 		_pendingAction = null;
 		_currentAction = null;

@@ -25,9 +25,39 @@ public class TimePatches : QSBPatch
 	[HarmonyPatch(typeof(PlayerCameraEffectController), nameof(PlayerCameraEffectController.WakeUp))]
 	public static void PlayerCameraEffectController_WakeUp(PlayerCameraEffectController __instance)
 	{
+		if (__instance == null)
+		{
+			return;
+		}
+
 		// prevent funny thing when you pause while waking up
-		Locator.GetPauseCommandListener().AddPauseCommandLock();
-		Delay.RunWhen(() => !__instance._isOpeningEyes, () => Locator.GetPauseCommandListener().RemovePauseCommandLock());
+		var listener = Locator.GetPauseCommandListener();
+		if (listener == null)
+		{
+			return;
+		}
+
+		var sceneRevision = QSBSceneManager.SceneRevision;
+		var released = false;
+		listener.AddPauseCommandLock();
+		Delay.RunWhen(() => __instance == null || !__instance._isOpeningEyes
+				|| QSBSceneManager.SceneRevision != sceneRevision,
+			() =>
+			{
+				if (released || listener == null)
+				{
+					return;
+				}
+				released = true;
+
+				var currentListener = Locator.GetPauseCommandListener();
+				if (currentListener == null || !ReferenceEquals(currentListener, listener))
+				{
+					return;
+				}
+
+				currentListener.RemovePauseCommandLock();
+			});
 	}
 
 	[HarmonyPrefix]

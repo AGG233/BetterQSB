@@ -9,6 +9,7 @@ namespace QSB.WorldSync.Messages;
 public class WorldObjectInfoMessage : QSBMessage<(string fullPath, string managerName)>
 {
 	public WorldObjectInfoMessage(IWorldObject obj, string managerName) : base((obj.AttachedObject.DeterministicPath(), managerName)) => To = 0;
+	public override bool AllowRelay(bool fromHost) => !fromHost && To == 0;
 
 	public override void OnReceiveRemote()
 	{

@@ -230,6 +230,10 @@ internal static class QSBKeybindingsMenu
 
 			var mergedOptions = optionList.ToArray();
 			SetPrivateField(audioMenu, "_menuOptions", mergedOptions);
+			if (radioOption != null)
+			{
+				RegisterAddedSelectables(audioMenu, new[] { radioOption });
+			}
 			if (mergedOptions.Length > 0)
 			{
 				Menu.SetVerticalNavigation(audioMenu, mergedOptions);
@@ -349,6 +353,7 @@ internal static class QSBKeybindingsMenu
 			}
 		}
 
+		var addedOptions = new List<MenuOption>(CompanionKeys.Count + 1);
 		for (var i = 0; i < CompanionKeys.Count; i++)
 		{
 			var row = QSBKeyRebindingElement.CreateFromTemplate(
@@ -360,6 +365,7 @@ internal static class QSBKeybindingsMenu
 			ActiveRows.Add(row);
 			tracked.KeybindRows.Add(row);
 			tracked.AllOptions.Add(row);
+			addedOptions.Add(row);
 		}
 
 		_optionsMenuManager.AddSeparator(targetMenu, false);
@@ -388,12 +394,73 @@ internal static class QSBKeybindingsMenu
 				{
 					tracked.AllOptions.Add(resetOption);
 				}
+				addedOptions.Add(resetOption);
 			}
 			ResetButtons.Add((resetText, resetOption));
 		}
 
+		RegisterAddedSelectables(targetMenu, addedOptions);
 		TrackedMenus.Add(tracked);
 		ApplyCompanionVisibility(tracked, CompanionCode.Unlocked);
+	}
+
+	private static void RegisterAddedSelectables(Menu targetMenu, IEnumerable<MenuOption> addedOptions)
+	{
+		if (targetMenu == null || addedOptions == null || !GetPrivateField<bool>(targetMenu, "_initialized"))
+		{
+			return;
+		}
+
+		var existing = GetPrivateField<Selectable[]>(targetMenu, "_listSelectables") ?? Array.Empty<Selectable>();
+		var selectables = new List<Selectable>(existing.Length + 16);
+		var seen = new HashSet<Selectable>();
+		for (var i = 0; i < existing.Length; i++)
+		{
+			if (existing[i] != null && seen.Add(existing[i]))
+			{
+				selectables.Add(existing[i]);
+			}
+		}
+
+		var onSelectedMethod = typeof(Menu).GetMethod("OnMenuItemSelected", AnyInstance);
+		var onSelectedDelegate = onSelectedMethod != null
+			? (Menu.MenuSelectHandler.SelectableSelectedEvent)Delegate.CreateDelegate(
+				typeof(Menu.MenuSelectHandler.SelectableSelectedEvent),
+				targetMenu,
+				onSelectedMethod,
+				throwOnBindFailure: false)
+			: null;
+
+		var changed = false;
+		foreach (var option in addedOptions)
+		{
+			if (option == null)
+			{
+				continue;
+			}
+
+			var optionSelectables = option.GetComponentsInChildren<Selectable>(true);
+			for (var s = 0; s < optionSelectables.Length; s++)
+			{
+				var sel = optionSelectables[s];
+				if (sel == null || !seen.Add(sel))
+				{
+					continue;
+				}
+
+				selectables.Add(sel);
+				changed = true;
+				if (onSelectedDelegate != null && sel.gameObject.GetComponent<Menu.MenuSelectHandler>() == null)
+				{
+					sel.gameObject.AddComponent<Menu.MenuSelectHandler>().OnSelectableSelected += onSelectedDelegate;
+				}
+			}
+		}
+
+		if (changed)
+		{
+			SetPrivateField(targetMenu, "_listSelectables", selectables.ToArray());
+		}
 	}
 
 	private static void CollectCompanionConfigObjects(Transform contentParent, List<GameObject> results)
@@ -419,15 +486,56 @@ internal static class QSBKeybindingsMenu
 			}
 
 			results.Add(child.gameObject);
-			if (i > 0)
+
+			// Hide any immediately preceding Spectate separator/header so no orphan divider or label remains.
+			for (var prevIdx = i - 1; prevIdx >= 0; prevIdx--)
 			{
-				var prev = contentParent.GetChild(i - 1);
-				if (prev != null && string.Equals(prev.name, "separator", StringComparison.OrdinalIgnoreCase))
+				var prev = contentParent.GetChild(prevIdx);
+				if (prev == null || !IsSpectateSectionHeaderOrSeparator(prev))
+				{
+					break;
+				}
+				if (!results.Contains(prev.gameObject))
 				{
 					results.Add(prev.gameObject);
 				}
 			}
 		}
+	}
+
+	private static bool IsSpectateSectionHeaderOrSeparator(Transform item)
+	{
+		if (item == null
+			|| item.GetComponent<IOWMLMenuValueOption>() != null
+			|| item.GetComponentInChildren<IOWMLMenuValueOption>(true) != null
+			|| item.GetComponent<MenuOption>() != null
+			|| item.GetComponentInChildren<MenuOption>(true) != null)
+		{
+			return false;
+		}
+
+		if (item.name.IndexOf("separator", StringComparison.OrdinalIgnoreCase) >= 0)
+		{
+			return true;
+		}
+
+		var texts = item.GetComponentsInChildren<Text>(true);
+		for (var t = 0; t < texts.Length; t++)
+		{
+			var raw = texts[t]?.text?.Trim();
+			if (string.IsNullOrEmpty(raw))
+			{
+				continue;
+			}
+			if (string.Equals(raw, "观战设置", StringComparison.Ordinal)
+				|| string.Equals(raw, "观战与陪玩", StringComparison.Ordinal)
+				|| string.Equals(raw, "Spectate", StringComparison.OrdinalIgnoreCase))
+			{
+				return true;
+			}
+		}
+
+		return false;
 	}
 
 	private static void RefreshAllCompanionVisibility(bool unlocked)

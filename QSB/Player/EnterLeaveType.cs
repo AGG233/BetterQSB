@@ -11,5 +11,7 @@ public enum EnterLeaveType
 	EnterCloak,
 	ExitCloak,
 	EnterBramble,
-	ExitBramble
+	ExitBramble,
+	Attach,
+	Detach
 }

@@ -8,6 +8,8 @@ namespace QSB.DeathSync.Messages;
 
 public class StartLoopMessage : QSBMessage
 {
+	public override bool AllowRelay(bool fromHost) => fromHost;
+
 	public override void OnReceiveLocal() => OnReceiveRemote();
 
 	public override void OnReceiveRemote()

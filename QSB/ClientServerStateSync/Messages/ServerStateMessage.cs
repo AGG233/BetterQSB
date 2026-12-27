@@ -8,6 +8,7 @@ namespace QSB.ClientServerStateSync.Messages;
 public class ServerStateMessage : QSBMessage<ServerState>
 {
 	public ServerStateMessage(ServerState state) : base(state) { }
+	public override bool AllowRelay(bool fromHost) => fromHost;
 
 	public override void OnReceiveLocal() => OnReceiveRemote();
 	public override void OnReceiveRemote()

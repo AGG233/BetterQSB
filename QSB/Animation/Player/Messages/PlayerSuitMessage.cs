@@ -15,6 +15,11 @@ public class PlayerSuitMessage : QSBMessage<bool>
 
 	private static void Handle(bool on)
 	{
+		if (QSBPlayerManager.LocalPlayer != null)
+		{
+			QSBPlayerManager.LocalPlayer.SuitedUp = on;
+		}
+
 		if (PlayerTransformSync.LocalInstance)
 		{
 			new PlayerSuitMessage(on).Send();
@@ -28,6 +33,11 @@ public class PlayerSuitMessage : QSBMessage<bool>
 	public override void OnReceiveRemote()
 	{
 		var player = QSBPlayerManager.GetPlayer(From);
+		if (player == null)
+		{
+			return;
+		}
+
 		player.SuitedUp = Data;
 
 		if (!player.IsReady)
@@ -35,23 +45,33 @@ public class PlayerSuitMessage : QSBMessage<bool>
 			return;
 		}
 
-		var animator = player.AnimationSync;
-		animator.SetSuitState(Data);
+		player.AnimationSync?.SetSuitState(Data);
 
-		if (player.SuitedUp)
+		if (player.AudioController != null)
 		{
-			player.AudioController.PlayWearSuit();
-		}
-		else
-		{
-			player.AudioController.PlayRemoveSuit();
+			if (player.SuitedUp)
+			{
+				player.AudioController.PlayWearSuit();
+			}
+			else
+			{
+				player.AudioController.PlayRemoveSuit();
+			}
 		}
 	}
 
 	public override void OnReceiveLocal()
 	{
-		QSBPlayerManager.LocalPlayer.SuitedUp = Data;
-		var animator = QSBPlayerManager.LocalPlayer.AnimationSync;
-		animator.InSuitedUpState = Data;
+		var localPlayer = QSBPlayerManager.LocalPlayer;
+		if (localPlayer == null)
+		{
+			return;
+		}
+
+		localPlayer.SuitedUp = Data;
+		if (localPlayer.AnimationSync != null)
+		{
+			localPlayer.AnimationSync.InSuitedUpState = Data;
+		}
 	}
 }

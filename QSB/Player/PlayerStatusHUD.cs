@@ -103,15 +103,15 @@ public class PlayerStatusHUD : MonoBehaviour, IAddComponentOnStart
 			return;
 		}
 
-		var promptsVisible = GUIMode.AreScreenPromptsVisible();
+		var promptsVisible = GUIMode.AreScreenPromptsVisible() || SpectateManager.Instance?.IsRespawnSpectating == true;
 		var paused = OWTime.IsPaused();
 
 		var finale = QSBInflationTrigger.Current;
 		var inFinale = finale?.FinaleStarted == true;
 
-		UpdateStatusPanel(!paused && promptsVisible && !inFinale);
-		UpdateSignalPanel(!paused && inFinale, finale);
-		UpdateDeathPanel(!paused);
+		UpdateStatusPanel(!paused && promptsVisible && !inFinale && !HUD.FinaleHud.Suppressed);
+		UpdateSignalPanel(!paused && inFinale && !HUD.FinaleHud.Suppressed, finale);
+		UpdateDeathPanel(!paused && !HelmetRadio.RadioEnvironment.IsCreditsScene(QSBSceneManager.CurrentScene) && !HUD.FinaleHud.Suppressed);
 
 		var anyActive = _statusPanel.activeSelf || _signalPanel.activeSelf || _deathPanel.activeSelf;
 		if (_canvasObject.activeSelf != anyActive)
@@ -139,7 +139,7 @@ public class PlayerStatusHUD : MonoBehaviour, IAddComponentOnStart
 
 	private void UpdateStatusPanel(bool allowed)
 	{
-		var invisible = allowed && QSBInvisibility.IsInvisible;
+		var invisible = allowed && QSBInvisibility.IsInvisible && PlayerTransformSync.LocalInstance?.Player?.IsDead != true;
 		var spectateManager = SpectateManager.Instance;
 		var spectating = allowed && spectateManager != null && spectateManager.IsSpectating;
 
@@ -168,7 +168,10 @@ public class PlayerStatusHUD : MonoBehaviour, IAddComponentOnStart
 		if (spectating)
 		{
 			var targetName = SpectateManager.GetDisplayName(spectateManager.SpectateTarget);
-			_spectateTargetText.text = chinese ? $"观战：{targetName}" : $"SPECTATING: {targetName}";
+			var waiting = spectateManager.IsRespawnSpectating;
+			_spectateTargetText.text = waiting
+				? (chinese ? $"已死亡 · 观战：{targetName}" : $"DEAD · SPECTATING: {targetName}")
+				: (chinese ? $"观战：{targetName}" : $"SPECTATING: {targetName}");
 			OWUIFactory.RefreshTextFont(_spectateTargetText);
 
 			var viewMode = spectateManager.FollowTargetView
@@ -188,7 +191,7 @@ public class PlayerStatusHUD : MonoBehaviour, IAddComponentOnStart
 			OWUIFactory.RefreshTextFont(_spectateViewLabel);
 
 			_spectateExitKey.SetKey(CompanionKeys.Get(Key.B));
-			_spectateExitLabel.text = chinese ? "退出" : "exit";
+			_spectateExitLabel.text = waiting ? (chinese ? "返回地图" : "map") : (chinese ? "退出" : "exit");
 			OWUIFactory.RefreshTextFont(_spectateExitLabel);
 
 			_spectateHoldKey.SetKey(CompanionKeys.Get(Key.H));
@@ -199,35 +202,24 @@ public class PlayerStatusHUD : MonoBehaviour, IAddComponentOnStart
 
 	private void UpdateSignalPanel(bool allowed, QSBInflationTrigger finale)
 	{
-		if (!allowed || finale == null)
+		if (!allowed || finale == null || finale.WaitingFor <= 0)
 		{
 			_signalPanel.SetActive(false);
 			return;
 		}
-
-		var timeLeft = finale.MessageUntil - Time.time;
-		var waiting = timeLeft <= 0f && finale.WaitingFor > 0;
-		if (!waiting && (timeLeft <= 0f || string.IsNullOrEmpty(finale.SignalMessage)))
-		{
-			_signalPanel.SetActive(false);
-			return;
-		}
-
-		var text = waiting
-			? (QSBInflationTrigger.Chinese
-				? $"等待其余 {finale.WaitingFor} 名同伴"
-				: $"WAITING FOR COMPANIONS   {finale.WaitingFor}")
-			: finale.SignalMessage;
 
 		_signalPanel.SetActive(true);
-		_signalGroup.alpha = waiting ? 0.84f : Mathf.Clamp01(timeLeft * 2f);
-		_signalText.text = text;
+		_signalGroup.alpha = .84f;
+		_signalText.text = QSBInflationTrigger.Chinese
+			? $"等待其余 {finale.WaitingFor} 名同伴"
+			: $"WAITING FOR COMPANIONS   {finale.WaitingFor}";
 		OWUIFactory.RefreshTextFont(_signalText);
 	}
 
 	private void UpdateDeathPanel(bool allowed)
 	{
 		if (!allowed
+			|| SpectateManager.Instance?.IsRespawnSpectating == true
 			|| PlayerTransformSync.LocalInstance == null
 			|| ShipManager.Instance == null
 			|| ShipManager.Instance.ShipCockpitUI == null
@@ -241,6 +233,15 @@ public class PlayerStatusHUD : MonoBehaviour, IAddComponentOnStart
 		var secondText = ShipManager.Instance.IsShipWrecked
 			? string.Format(QSBLocalization.Current.WaitingForAllToDie, QSBPlayerManager.PlayerList.Count(x => !x.IsDead))
 			: QSBLocalization.Current.WaitingForRespawn;
+
+		if (CompanionSession.Enabled && SpectateManager.OnRespawnMap && SpectateManager.HasTarget)
+		{
+			var hold = SpectateManager.Instance?.HoldToSpectate == true;
+			var key = QSBCore.SpectateKey;
+			secondText += CompanionSession.Chinese
+				? $"  ·  {(hold ? "按住" : "按")} [{key}] 观战队友"
+				: $"  ·  {(hold ? "Hold" : "Press")} [{key}] to spectate";
+		}
 
 		_deathPanel.SetActive(true);
 		_deathTitleText.text = QSBLocalization.Current.YouAreDead;

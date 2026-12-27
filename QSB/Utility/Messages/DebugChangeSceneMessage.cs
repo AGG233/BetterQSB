@@ -6,6 +6,8 @@ public class DebugChangeSceneMessage : QSBMessage<bool>
 {
 	public DebugChangeSceneMessage(bool solarSystem) : base(solarSystem) { }
 
+	public override bool AllowRelay(bool fromHost) => fromHost;
+
 	public override void OnReceiveLocal() => OnReceiveRemote();
 
 	public override void OnReceiveRemote()

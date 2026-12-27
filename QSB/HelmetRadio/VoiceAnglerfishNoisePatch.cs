@@ -1,5 +1,6 @@
 using HarmonyLib;
 using QSB.Patches;
+using QSB.Player;
 using UnityEngine;
 
 namespace QSB.HelmetRadio;
@@ -23,6 +24,11 @@ public sealed class VoiceAnglerfishNoisePatch : QSBPatch
 	private static void UpdatePostfix(PlayerNoiseMaker __instance)
 	{
 		if (__instance == null || !HelmetRadioManager.RadioAvailable)
+		{
+			return;
+		}
+
+		if (OWTime.IsPaused() || QSBInvisibility.IsInvisible)
 		{
 			return;
 		}

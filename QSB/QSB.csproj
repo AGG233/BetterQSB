@@ -49,21 +49,33 @@
           Condition="$([MSBuild]::IsOSPlatform('Windows'))" />
   </Target>
 
-  <!-- Stage the woven mod, settings and the additional voice codec with its license. The rest comes from QSB 1.5.1. -->
+  <!-- Stage the woven mod, manifest, settings, patcher, translations, and the additional voice codec with its license. The rest comes from QSB 1.5.1. -->
   <Target Name="PackageOverlay" AfterTargets="Build" Condition="'$(Configuration)' == 'Release'">
     <PropertyGroup>
       <OverlayStage>$(IntermediateOutputPath)overlay</OverlayStage>
       <OverlayZip>$(MSBuildProjectDirectory)/bin/Raicuparta.QuantumSpaceBuddies-overlay.zip</OverlayZip>
+      <_PatcherExePath Condition="Exists('$(TargetDir)QSBPatcher.exe')">$(TargetDir)QSBPatcher.exe</_PatcherExePath>
+      <_PatcherExePath Condition="'$(_PatcherExePath)' == '' and Exists('$(MSBuildThisFileDirectory)..\QSBPatcher\bin\$(Configuration)\QSBPatcher.exe')">$(MSBuildThisFileDirectory)..\QSBPatcher\bin\$(Configuration)\QSBPatcher.exe</_PatcherExePath>
     </PropertyGroup>
-    <Copy SourceFiles="$(TargetPath);$(TargetDir)default-config.json;$(TargetDir)Concentus.dll;$(TargetDir)Concentus-LICENSE.txt"
+    <ItemGroup>
+      <_OverlayRootFiles Include="$(TargetPath);$(MSBuildThisFileDirectory)manifest.json;$(TargetDir)default-config.json;$(TargetDir)Concentus.dll;$(TargetDir)Concentus-LICENSE.txt" />
+      <_OverlayRootFiles Include="$(TargetDir)SteamTransport.dll" Condition="Exists('$(TargetDir)SteamTransport.dll')" />
+      <_OverlayRootFiles Include="$(MSBuildThisFileDirectory)..\QSB-NH\bin\$(Configuration)\QSB-NH.dll" Condition="Exists('$(MSBuildThisFileDirectory)..\QSB-NH\bin\$(Configuration)\QSB-NH.dll')" />
+      <_OverlayRootFiles Include="$(_PatcherExePath)" Condition="'$(_PatcherExePath)' != ''" />
+      <_NativeOverlayFiles Include="$(TargetDir)Native\*" />
+      <_TranslationOverlayFiles Include="$(MSBuildThisFileDirectory)Translations\*.json" />
+    </ItemGroup>
+    <RemoveDir Directories="$(OverlayStage)" />
+    <Copy SourceFiles="@(_OverlayRootFiles)"
           DestinationFolder="$(OverlayStage)/Raicuparta.QuantumSpaceBuddies">
       <Output TaskParameter="CopiedFiles" ItemName="OverlayFiles" />
     </Copy>
-    <ItemGroup>
-      <_NativeOverlayFiles Include="$(TargetDir)Native\*" />
-    </ItemGroup>
     <Copy SourceFiles="@(_NativeOverlayFiles)"
           DestinationFolder="$(OverlayStage)/Raicuparta.QuantumSpaceBuddies/Native">
+      <Output TaskParameter="CopiedFiles" ItemName="OverlayFiles" />
+    </Copy>
+    <Copy SourceFiles="@(_TranslationOverlayFiles)"
+          DestinationFolder="$(OverlayStage)/Raicuparta.QuantumSpaceBuddies/Translations">
       <Output TaskParameter="CopiedFiles" ItemName="OverlayFiles" />
     </Copy>
     <ItemGroup>

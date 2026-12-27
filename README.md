@@ -12,23 +12,48 @@
 
 Quantum Space Buddies (QSB) is a multiplayer mod for Outer Wilds. The mod uses the OWML mod loader and Mirror for networking.
 
+> **Unofficial Companion Fork (`1.5.1-companion.7`)**: This repository is an unofficial community fork based on upstream [qsb-dev/quantum-space-buddies](https://github.com/qsb-dev/quantum-space-buddies) `v1.5.1` (all upstream credits, badges, and donation links below belong to the original authors). It adds optional spoiler-free companion features, shared travel journal, helmet radio voice chat with local DSP/AEC/denoising, localized UI/settings, and numerous multiplayer fixes. All players in a session must install the exact same version.
+
 Spoilers within!
 
 ## Installation
 
 1. Install Quantum Space Buddies **1.5.1** and its dependencies with the [Outer Wilds Mod Manager](https://outerwildsmods.com/mod-manager/).
-2. Close the game. Back up `QSB.dll` and `default-config.json` from `OWML/Mods/Raicuparta.QuantumSpaceBuddies/`.
-3. Extract the overlay ZIP into **`OWML/Mods/`**. Merge the existing `Raicuparta.QuantumSpaceBuddies` folder and overwrite the two backed-up files and add `Concentus.dll` and `Concentus-LICENSE.txt` for voice chat. Keep `config.json` and the original assets and libraries.
-4. Use the same overlay on the host and every client. Restore the backups and remove the two added files to return to stock QSB.
+2. Close the game. Back up every replaced file from `OWML/Mods/Raicuparta.QuantumSpaceBuddies/`:
+   - `QSB.dll`
+   - `manifest.json`
+   - `default-config.json`
+   - `SteamTransport.dll`
+   - `QSB-NH.dll` (if present)
+   - `QSBPatcher.exe` (if present)
+   - `Translations/*.json`
+3. Extract the overlay ZIP into **`OWML/Mods/`**. Merge into the existing `Raicuparta.QuantumSpaceBuddies` folder, overwriting the files above and adding:
+   - `Concentus.dll`
+   - `Concentus-LICENSE.txt`
+   - `Native/` (native voice denoiser/AEC DLLs, model, and licenses)
+   Keep `config.json` and the original assets and libraries.
+4. Use the same overlay on the host and every client. To roll back to stock QSB, restore all backed-up files above and remove `Concentus.dll`, `Concentus-LICENSE.txt`, and the `Native/` folder (and any overlay-only `QSB-NH.dll` / `QSBPatcher.exe` that did not exist before).
+
+### Voice Backends & Bundled Native Libraries
+
+The `Native/` folder bundles Windows x64 libraries (~12 MB total) for helmet radio echo cancellation, dereverberation, and noise suppression, along with their licenses:
+- `aec3.dll` (WebRTC AEC3 via Sonora, BSD-3-Clause — `Sonora-LICENSE.txt`)
+- `speexaec.dll` (SpeexDSP AEC, BSD-3-Clause — `SpeexDSP-LICENSE.txt`)
+- `gtcrn.dll` (GTCRN neural denoiser, MIT — `GTCRN-LICENSE.txt`)
+- `localvqe.dll` + `localvqe-v1.2-1.3M-f32.gguf` (LocalVQE v1.2, Apache-2.0 — `LocalVQE-LICENSE.txt`)
+- `purevox.dll` (PureVox denoiser, BSD-3-Clause — `PureVox-LICENSE.txt`)
+- Optional `deepfilter.dll` (DeepFilterNet3, MIT — `DeepFilterNet-LICENSE.txt`) is **not** bundled to keep repository and package sizes small; if absent, the mod gracefully reports it as missing and falls back cleanly.
 
 <details>
 <summary>Companion controls and ending changes (spoilers)</summary>
 
 While walking in multiplayer, hold `C+Y+N` or `C+Y+M` together for half a second. Use `F7` to toggle companion mode after unlocking it. At least one player must leave this mode off for discoveries to progress. Press `V` for invisibility, `B` to spectate, `H` for hold or toggle, the arrows for targets, `T` for the camera, and `N` for the shared companion journal. During the credits, choose which of your entries to publish.
 
+If you die in companion mode, the respawn map opens as usual. Press `B` to watch a living teammate and press it again to return to the map. In hold mode, release `B` to return. Rescue automatically restores your own view.
+
 The microphone starts muted. Press `F8` to enable or mute it and `F9` for radio settings. Your choice is saved locally. Voice and journal data pass through the host. Play with people you trust.
 
-After the final jam, approach a traveler and press `E`. Play the prompts in order or use autoplay. Players reconnect as they finish. Once everyone is back, talk to the travelers and touch the sphere together.
+After the travelers finish playing, you can keep talking to them. Approach the sphere and press the interact button to confirm. Everyone who has reached this stage must confirm before the three-second countdown finishes. After three minutes the host can press F5 to resync without overriding anyone’s choice. Player instruments and their dialogue are currently disabled.
 
 </details>
 

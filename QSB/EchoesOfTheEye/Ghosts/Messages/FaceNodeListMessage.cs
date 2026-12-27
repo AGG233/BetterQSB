@@ -14,6 +14,7 @@ namespace QSB.EchoesOfTheEye.Ghosts.Messages;
 public class FaceNodeListMessage : QSBWorldObjectMessage<QSBGhostController, (int mapId, int[] nodeIndexes, int numNodes, TurnSpeed turnSpeed, float nodeDelay, bool autoFocusLantern)>
 {
 	public FaceNodeListMessage(GhostNode[] nodeList, int numNodes, TurnSpeed turnSpeed, float nodeDelay, bool autoFocus) : base(Process(nodeList, numNodes, turnSpeed, nodeDelay, autoFocus)) { }
+	public override bool AllowRelay(bool fromHost) => fromHost;
 
 	private static (int mapId, int[] nodeIndexes, int numNodes, TurnSpeed turnSpeed, float nodeDelay, bool autoFocusLantern) Process(GhostNode[] nodeList, int numNodes, TurnSpeed turnSpeed, float nodeDelay, bool autoFocusLantern)
 	{
@@ -32,7 +33,14 @@ public class FaceNodeListMessage : QSBWorldObjectMessage<QSBGhostController, (in
 		}
 
 		var nodeMaps = QSBWorldSync.GetWorldObjects<QSBGhostNodeMap>();
-		var owner = nodeMaps.First(x => x.AttachedObject._nodes.Contains(nodeList[0]));
+		var owner = nodeMaps.FirstOrDefault(x => x?.AttachedObject?._nodes != null && x.AttachedObject._nodes.Contains(nodeList[0]));
+		if (owner == null)
+		{
+			DebugLog.ToConsole($"Error - Failed to find owner for nodelist.", OWML.Common.MessageType.Error);
+			ret.mapId = -1;
+			ret.nodeIndexes = new int[0];
+			return ret;
+		}
 
 		var hasAll = nodeList.All(owner.AttachedObject._nodes.Contains);
 
@@ -40,13 +48,14 @@ public class FaceNodeListMessage : QSBWorldObjectMessage<QSBGhostController, (in
 		{
 			DebugLog.ToConsole($"Warning - owner.nodes does not contain all of nodelist! Trying to find a correct owner...", OWML.Common.MessageType.Warning);
 
-			owner = nodeMaps.FirstOrDefault(x => nodeList.All(x.AttachedObject._nodes.Contains));
+			owner = nodeMaps.FirstOrDefault(x => x?.AttachedObject?._nodes != null && nodeList.All(x.AttachedObject._nodes.Contains));
 
 			if (owner == default)
 			{
 				DebugLog.ToConsole($"Error - Failed to find correct owner for nodelist.", OWML.Common.MessageType.Error);
 				ret.mapId = -1;
-				ret.nodeIndexes = new int[numNodes];
+				ret.nodeIndexes = new int[0];
+				return ret;
 			}
 		}
 
@@ -64,9 +73,33 @@ public class FaceNodeListMessage : QSBWorldObjectMessage<QSBGhostController, (in
 			return;
 		}
 
-		var map = Data.mapId.GetWorldObject<QSBGhostNodeMap>();
-		var nodeList = Data.nodeIndexes.Select(x => map.AttachedObject._nodes[x]).ToArray();
+		if (Data.mapId < 0 || Data.nodeIndexes == null)
+		{
+			return;
+		}
 
+		var map = Data.mapId.GetWorldObject<QSBGhostNodeMap>();
+		var nodes = map?.AttachedObject?._nodes;
+		if (nodes == null)
+		{
+			return;
+		}
+
+		var nodeList = new GhostNode[Data.nodeIndexes.Length];
+		for (var i = 0; i < Data.nodeIndexes.Length; i++)
+		{
+			var idx = Data.nodeIndexes[i];
+			if (idx < 0 || idx >= nodes.Length)
+			{
+				return;
+			}
+			nodeList[i] = nodes[idx];
+		}
+
+		if (Data.numNodes < 0 || Data.numNodes > nodeList.Length)
+		{
+			return;
+		}
 		WorldObject.FaceNodeList(nodeList, Data.numNodes, Data.turnSpeed, Data.nodeDelay, Data.autoFocusLantern, true);
 	}
 }

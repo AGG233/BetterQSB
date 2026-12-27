@@ -27,54 +27,59 @@ public class SignalscopeOcclusionPatch : QSBPatch
 	[HarmonyPatch(typeof(SignalscopeUI), nameof(SignalscopeUI.Activate))]
 	public static void SignalscopeUI_Activate(SignalscopeUI __instance, SignalscopeReticleController reticleCtrl)
 	{
+		// Only apply overlay text rendering to the player's own Signalscope HUD/reticle.
+		// ShipCockpitUI's SignalscopeUI (_isPlayerScope == false) is mounted on a 3D WorldSpace
+		// cockpit monitor (_sigScopeDisplay) and must retain normal depth occlusion.
 		if (__instance == null
 			|| !__instance._isPlayerScope
-			|| !__instance.IsActivated()
-			|| __instance._signalscopeCanvas == null
-			|| __instance._signalscopeCanvas.renderMode == RenderMode.ScreenSpaceOverlay
-			|| __instance.GetComponentInParent<HUDCamera>() != null)
+			|| !__instance.IsActivated())
 		{
 			return;
 		}
 
-		var fix = __instance.gameObject.GetComponent<SignalscopeOverlayTextFix>();
-		if (fix == null)
+		if (__instance._signalscopeCanvas != null
+			&& __instance._signalscopeCanvas.renderMode != RenderMode.ScreenSpaceOverlay
+			&& __instance.GetComponentInParent<HUDCamera>() == null)
 		{
-			fix = __instance.gameObject.AddComponent<SignalscopeOverlayTextFix>();
+			var fix = __instance.gameObject.GetComponent<SignalscopeOverlayTextFix>();
+			if (fix == null)
+			{
+				fix = __instance.gameObject.AddComponent<SignalscopeOverlayTextFix>();
+			}
+
+			fix.Apply(__instance);
 		}
 
-		fix.Apply(__instance, reticleCtrl);
+		// Decouple reticle distance text from _nonHudSignalscopeUI so helmet-on unzoomed mode
+		// (where __instance is _hudSignalscopeUI under HUDCamera) still protects reticleCtrl._scopeDistanceText.
+		if (reticleCtrl != null
+			&& reticleCtrl._canvas != null
+			&& reticleCtrl._canvas.renderMode != RenderMode.ScreenSpaceOverlay
+			&& reticleCtrl.GetComponentInParent<HUDCamera>() == null)
+		{
+			var reticleFix = reticleCtrl.gameObject.GetComponent<SignalscopeReticleOverlayTextFix>();
+			if (reticleFix == null)
+			{
+				reticleFix = reticleCtrl.gameObject.AddComponent<SignalscopeReticleOverlayTextFix>();
+			}
+
+			reticleFix.Apply(reticleCtrl);
+		}
 	}
 
-	private sealed class SignalscopeOverlayTextFix : MonoBehaviour
+	private abstract class OverlayTextFixBase : MonoBehaviour
 	{
 		private const string OverlayShaderName = "GUI/Text Shader";
 
-		private SignalscopeUI _ui;
 		private readonly List<Text> _trackedTexts = new();
 		private readonly HashSet<Text> _trackedSet = new();
 		private Material _overlayTextMaterial;
 		private bool _logged;
 
-		public void Apply(SignalscopeUI ui, SignalscopeReticleController reticleCtrl)
-		{
-			_ui = ui;
+		protected abstract bool IsTargetActive();
+		protected abstract Canvas TargetCanvas { get; }
 
-			Track(ui._signalscopeLabel);
-			Track(ui._distanceLabel);
-
-			if (reticleCtrl != null
-				&& reticleCtrl._canvas != null
-				&& reticleCtrl._canvas.renderMode != RenderMode.ScreenSpaceOverlay
-				&& reticleCtrl.GetComponentInParent<HUDCamera>() == null)
-			{
-				Track(reticleCtrl._scopeDistanceText);
-			}
-
-			ReapplyAll();
-		}
-
-		private void Track(Text text)
+		protected void Track(Text text)
 		{
 			if (text == null || !_trackedSet.Add(text))
 			{
@@ -86,7 +91,7 @@ public class SignalscopeOcclusionPatch : QSBPatch
 
 		private void LateUpdate()
 		{
-			if (_ui == null || !_ui.IsActivated())
+			if (!IsTargetActive())
 			{
 				return;
 			}
@@ -94,7 +99,7 @@ public class SignalscopeOcclusionPatch : QSBPatch
 			ReapplyAll();
 		}
 
-		private void ReapplyAll()
+		protected void ReapplyAll()
 		{
 			for (var i = 0; i < _trackedTexts.Count; i++)
 			{
@@ -114,8 +119,9 @@ public class SignalscopeOcclusionPatch : QSBPatch
 					if (!_logged)
 					{
 						_logged = true;
-						var renderMode = _ui != null && _ui._signalscopeCanvas != null
-							? _ui._signalscopeCanvas.renderMode.ToString()
+						var canvas = TargetCanvas;
+						var renderMode = canvas != null
+							? canvas.renderMode.ToString()
 							: "<null>";
 						var origMat = text.material;
 						var origMatName = origMat != null ? origMat.name : "<null>";
@@ -180,6 +186,40 @@ public class SignalscopeOcclusionPatch : QSBPatch
 
 			_trackedTexts.Clear();
 			_trackedSet.Clear();
+		}
+	}
+
+	private sealed class SignalscopeOverlayTextFix : OverlayTextFixBase
+	{
+		private SignalscopeUI _ui;
+
+		protected override Canvas TargetCanvas => _ui != null ? _ui._signalscopeCanvas : null;
+
+		protected override bool IsTargetActive() => _ui != null && _ui.IsActivated();
+
+		public void Apply(SignalscopeUI ui)
+		{
+			_ui = ui;
+			Track(ui._signalscopeLabel);
+			Track(ui._distanceLabel);
+			ReapplyAll();
+		}
+	}
+
+	private sealed class SignalscopeReticleOverlayTextFix : OverlayTextFixBase
+	{
+		private SignalscopeReticleController _reticle;
+
+		protected override Canvas TargetCanvas => _reticle != null ? _reticle._canvas : null;
+
+		protected override bool IsTargetActive() =>
+			_reticle != null && _reticle._canvas != null && _reticle._canvas.enabled;
+
+		public void Apply(SignalscopeReticleController reticleCtrl)
+		{
+			_reticle = reticleCtrl;
+			Track(reticleCtrl._scopeDistanceText);
+			ReapplyAll();
 		}
 	}
 }

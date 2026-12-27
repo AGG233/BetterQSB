@@ -7,22 +7,19 @@ using System.Linq;
 using UnityEngine;
 using UnityEngine.InputSystem;
 using UnityEngine.UI;
+#pragma warning disable CS0162 // The performance switch is a compile-time constant.
 
 namespace QSB.TriggerSync.WorldObjects;
 
 public partial class QSBInflationTrigger
 {
+	internal const bool EnablePlayerPerformance = false;
 	private static readonly Key[] Keys = { Key.Digit1, Key.Digit2, Key.Digit3, Key.Digit4, Key.Digit5, Key.Digit6,
-		Key.Digit7, Key.Digit8, Key.Digit9, Key.Digit0, Key.Minus, Key.Equals };
+		Key.Digit7 };
 	private WhistleTrack _track;
 	private AudioSource _voice;
-	private AudioSource _instrument;
-	private TravelerEyeController _selected, _near, _talking;
-	private int _first, _next, _end;
-	private float _stopAt, _from, _to;
-	private Vector3 _previous;
-	private bool _seated;
 
+	private TravelerEyeController _selected, _near;
 	private ScreenPrompt _interactPrompt;
 	private ScreenPrompt _statusPrompt;
 	private bool _promptsRegistered;
@@ -54,19 +51,48 @@ public partial class QSBInflationTrigger
 		public Text Label;
 	}
 
+	private int _next;
+	private float _autoSince = -1, _releaseSince = -1;
+	private double _nextAuto;
+	private bool _seated, _nearSphere;
+	private TravelerEyeController _invitation;
+	private readonly List<WhistleTrack.Cue> _exercise = new();
+	private readonly Dictionary<uint, AudioSource> _notes = new();
+	private readonly List<AudioSource> _music = new();
+	private static Gamepad Pad => Gamepad.current;
+	private static bool Yes => Press(Key.Digit1) || Pad?.buttonSouth.wasPressedThisFrame == true;
+	private static bool No => Press(Key.Digit2) || Pad?.buttonEast.wasPressedThisFrame == true;
+	private static bool Cancel => Press(Key.Escape) || Pad?.buttonEast.wasPressedThisFrame == true;
+	private static bool ChangeKey => Press(Key.R) || Pad?.rightShoulder.wasPressedThisFrame == true;
+	private static bool Held => Keyboard.current?[Key.R].isPressed == true || Pad?.rightShoulder.isPressed == true;
+	private static bool AutoHeld => Keyboard.current?[Key.Tab].isPressed == true || Pad?.rightTrigger.isPressed == true;
 	private static bool Press(Key key) => Keyboard.current != null && Keyboard.current[key].wasPressedThisFrame;
+
+	private static int ReadKey()
+	{
+		if (!EnablePlayerPerformance) return -1;
+		for (var i = 0; i < 7; i++) if (Press(Keys[i])) return i;
+		if (Pad == null) return -1;
+		if (Pad.dpad.left.wasPressedThisFrame) return 0;
+		if (Pad.dpad.up.wasPressedThisFrame) return 1;
+		if (Pad.dpad.right.wasPressedThisFrame) return 2;
+		if (Pad.dpad.down.wasPressedThisFrame) return 3;
+		if (Pad.buttonWest.wasPressedThisFrame) return 4;
+		if (Pad.buttonNorth.wasPressedThisFrame) return 5;
+		if (Pad.buttonSouth.wasPressedThisFrame) return 6;
+		return -1;
+	}
 
 	private void PrepareAudio()
 	{
-		var go = new GameObject("QSB Recital");
-		_voice = go.AddComponent<AudioSource>();
-		_instrument = go.AddComponent<AudioSource>();
+		if (!EnablePlayerPerformance) return;
+		_voice = new GameObject("QSB Recital").AddComponent<AudioSource>();
 		PrepareTrack(Locator.GetAudioManager()?.GetSingleAudioClip(AudioType.TravelerEsker, false));
 	}
 
 	private void PrepareTrack(AudioClip whistle)
 	{
-		if (whistle == null) return;
+		if (!EnablePlayerPerformance || whistle == null) return;
 		_track = new GameObject("QSB Local Whistle Reader", typeof(AudioSource)).AddComponent<WhistleTrack>();
 		_track.Begin(whistle);
 	}
@@ -75,210 +101,250 @@ public partial class QSBInflationTrigger
 	{
 		HidePerformanceUI();
 		UnregisterPrompts();
-		if (_recitalCanvas != null)
-		{
-			UnityEngine.Object.Destroy(_recitalCanvas);
-			_recitalCanvas = null;
-		}
-		_optionRows.Clear();
-		_noteBadges.Clear();
+		_props.Reset();
+		StopMusic();
+		foreach (var pair in _notes)
+			if (pair.Value != null) UnityEngine.Object.Destroy(pair.Value.gameObject);
+		_notes.Clear();
+		if (_recitalCanvas != null) UnityEngine.Object.Destroy(_recitalCanvas);
 		if (_track != null) UnityEngine.Object.Destroy(_track.gameObject);
 		if (_voice != null) UnityEngine.Object.Destroy(_voice.gameObject);
-		if (_instrument != null) UnityEngine.Object.Destroy(_instrument.gameObject);
-		if (_selected != null) _selected.gameObject.SetActive(true);
-		if (_travelers == null) return;
-		foreach (var t in _travelers)
-			if (t != null && t._dialogueTree != null)
-				t._dialogueTree.GetComponent<InteractReceiver>()?.EnableInteraction();
+		_recitalCanvas = null;
+		_fadePanel = null;
+		_fadeImage = null;
+		_dialogueBoxRoot = null;
+		_speakerBadge = null;
+		_speakerNameText = null;
+		_dialogueBodyText = null;
+		_optionsRoot = null;
+		_optionRows.Clear();
+		_notesRowRoot = null;
+		_noteBadges.Clear();
+		_progressRowRoot = null;
+		_progressCountText = null;
+		_autoBadge = null;
+		_autoHintText = null;
+		_continueRowRoot = null;
+		_continueBadge = null;
+		_continueLabel = null;
+		_track = null;
+		_voice = null;
+		_invitation = null;
+		_selected = null;
+		_near = null;
+		RestoreTravelers();
+		_seated = false;
+		_exercise.Clear();
+		_samples.Clear();
+		_noteEnds.Clear();
+		_musicEnd = 0;
+		_next = 0;
+		_autoSince = _releaseSince = -1;
+		_nextAuto = 0;
+		_nearSphere = false;
 	}
 
-	private void UpdateInteraction()
+	private void RestoreTravelers()
 	{
-		if (_localTouched || _travelers == null)
+		if (!EnablePlayerPerformance)
 		{
-			HidePerformanceUI();
+			_seated = false;
 			return;
 		}
-		var elapsed = Time.time - _since;
-		if (_stopAt > 0 && Time.time >= _stopAt)
-		{
-			_voice.Stop();
-			_instrument.Stop();
-			_stopAt = 0;
-		}
+		if (_travelers == null || !_seated) return;
+		_seated = false;
+		foreach (var traveler in _travelers)
+			if (traveler != null) traveler.gameObject.SetActive(true);
+	}
 
-		if (!Application.isFocused || OWTime.IsPaused())
+	internal void Invite(TravelerEyeController traveler)
+	{
+		if (!EnablePlayerPerformance) return;
+		if (_phase == Phase.Jam && TriggerOwner._state == CosmicInflationController.State.ReadyToCollapse)
 		{
-			HidePerformanceUI();
+			_invitation = traveler;
 			return;
 		}
-
-		ProcessInteractionInput(elapsed);
-		UpdatePerformanceUI();
+		if (_phase != Phase.Choose || _travelers == null || !_travelers.Contains(traveler)) return;
+		_invitation = traveler;
 	}
 
-	private void ProcessInteractionInput(float elapsed)
+	private void HideTravelers()
 	{
-		switch (_phase)
-		{
-			case Phase.Choose:
-			case Phase.Growing:
-			case Phase.Together:
-				if (_members == null) return;
-				if (_talking != null)
-				{
-					if (Press(Key.E) || Press(Key.Escape)) _talking = null;
-					return;
-				}
-				_near = FindTraveler();
-				if (_travelers.Length == 0)
-				{
-					if (_phase == Phase.Choose) Finish();
-					return;
-				}
-				if (_near == null || !Press(Key.E) || OWInput.GetInputMode() != InputMode.Character) return;
-				if (_phase != Phase.Choose) _talking = _near;
-				else if (_near._signal.GetName() == SignalName.Traveler_Esker) Change(Phase.Guide);
-				else Select(_near);
-				break;
-			case Phase.Guide:
-				if (Press(Key.Digit1)) Select(_near);
-				else if (Press(Key.Digit2) || Press(Key.Escape)) Change(Phase.Choose);
-				break;
-			case Phase.TakeSeat:
-				if (!_seated && elapsed >= .4f) Seat();
-				if (elapsed >= .85f) Change(Phase.Mode);
-				break;
-			case Phase.Mode:
-				if (Press(Key.Digit1) && _track?.Notes?.Count >= _parts)
-				{
-					AssignPart();
-					Change(Phase.Manual);
-				}
-				else if (Press(Key.Digit2))
-				{
-					AssignPart();
-					Replay();
-				}
-				break;
-			case Phase.Manual:
-				if (Press(Key.Tab)) Replay();
-				else if (_next >= _end)
-				{
-					if (_stopAt <= 0) Replay();
-				}
-				else
-				{
-					var note = _track.Notes[_next];
-					if (!Press(Keys[note.Key])) return;
-					Play(_voice, _track.Clip, note.Start);
-					_stopAt = Time.time + note.End - note.Start;
-					_next++;
-				}
-				break;
-			case Phase.Replay:
-				if (_stopAt <= 0) Finish();
-				break;
-			case Phase.Return:
-				if (_seated && elapsed >= .4f)
-				{
-					Locator.GetPlayerBody().SetPosition(TriggerOwner.transform.TransformPoint(_previous));
-					_selected.gameObject.SetActive(true);
-					_seated = false;
-				}
-				if (elapsed >= .85f)
-				{
-					foreach (var smoke in TriggerOwner._smokeStreamRenderers) smoke.SetActivation(true);
-					Change(Phase.Growing);
-				}
-				break;
-		}
-	}
-
-	private TravelerEyeController FindTraveler()
-	{
-		var camera = Locator.GetPlayerCamera().transform;
-		var score = .35f;
-		TravelerEyeController nearest = null;
-		foreach (var t in _travelers)
-		{
-			if (!t || !t.gameObject.activeInHierarchy) continue;
-			var delta = t.transform.position + Vector3.up - camera.position;
-			if (delta.sqrMagnitude > 12.25f) continue;
-			var facing = Vector3.Dot(camera.forward, delta.normalized);
-			if (facing < score) continue;
-			nearest = t;
-			score = facing;
-		}
-		return nearest;
-	}
-
-	private void Select(TravelerEyeController traveler)
-	{
-		_selected = traveler;
-		NetworkClient.Send(new RecitalRequest { Round = _round, Instrument = (int)traveler._signal.GetName() });
-		Change(Phase.TakeSeat);
+		if (!EnablePlayerPerformance || _travelers == null) return;
+		foreach (var traveler in _travelers)
+			if (traveler != null) traveler.gameObject.SetActive(false);
+		_seated = true;
 	}
 
 	private void Seat()
 	{
-		var body = Locator.GetPlayerBody();
-		_previous = TriggerOwner.transform.InverseTransformPoint(body.GetPosition());
-		var seat = _selected.transform.position;
-		var inward = Vector3.ProjectOnPlane(TriggerOwner._campfire.transform.position - seat, Vector3.up).normalized;
-		var index = Array.IndexOf(_members, Me);
-		var offset = (index % 2 == 0 ? 1 : -1) * ((index + 1) / 2) * .55f;
-		var point = seat + inward * .75f + Vector3.Cross(Vector3.up, inward) * offset;
-		point.y = body.GetPosition().y;
-		_selected.gameObject.SetActive(false);
-		body.SetPosition(point);
-		body.SetVelocity(Vector3.zero);
-		if (inward.sqrMagnitude > .1f) body.SetRotation(Quaternion.LookRotation(inward));
-		_seated = true;
+		if (!EnablePlayerPerformance) return;
+		HideTravelers();
+		if (_travelers == null || _selected == null || _state.Musicians == null) return;
+		// Reserve unique first choices before assigning duplicate instruments.
+		var seats = new Dictionary<uint, TravelerEyeController>();
+		var available = _travelers.ToList();
+		foreach (var id in _state.Musicians)
+		{
+			var seat = Find(Choice(id));
+			if (seat != null && available.Remove(seat)) seats[id] = seat;
+		}
+		var center = TriggerOwner._campfire.transform.position;
+		var extra = 0;
+		foreach (var id in _state.Musicians)
+		{
+			if (!seats.TryGetValue(id, out var seat) && available.Count > 0)
+			{
+				seat = available[0];
+				available.RemoveAt(0);
+			}
+			var point = seat != null ? seat.transform.position :
+				center + Quaternion.AngleAxis(137.5f * extra++, Vector3.up) * Vector3.forward * (4f + extra * .12f);
+			if (id != Me) continue;
+			var body = Locator.GetPlayerBody();
+			var inward = Vector3.ProjectOnPlane(center - point, Vector3.up).normalized;
+			point.y = center.y + 1.05f;
+			body.SetPosition(point + inward * .65f);
+			body.SetVelocity(Vector3.zero);
+			if (inward.sqrMagnitude > .1f) body.SetRotation(Quaternion.LookRotation(inward));
+		}
 	}
 
-	private void AssignPart()
+	private void UpdateInteraction()
 	{
-		var part = Array.IndexOf(_members, Me) % _parts;
-		var length = _track != null ? _track.Clip.length : _selected._signal.GetOWAudioSource()?.clip?.length ?? 0;
-		_from = length * part / _parts;
-		_to = length * (part + 1) / _parts;
-		if (_track?.Notes?.Count < _parts || _track?.Notes == null) return;
-		_next = _first = _track.Boundary(part, _parts);
-		_end = _track.Boundary(part + 1, _parts);
-		if (_first > 0) _from = _track.Notes[_first].Start;
-		if (_end < _track.Notes.Count) _to = _track.Notes[_end].Start;
+		if (!EnablePlayerPerformance) return;
+		if (_state.Round == 0) return;
+		if (_phase == Phase.TakeSeat)
+		{
+			var elapsed = NetworkTime.time - _state.StartAt;
+			if (elapsed >= 1 && !_seated && !PlayerState.InConversation()) Seat();
+			if (_seated && elapsed >= 2.5) Change(Phase.Mode);
+			UpdatePerformanceUI();
+			return;
+		}
+		var camera = Locator.GetPlayerCamera();
+		if (camera == null) return;
+		var delta = TriggerOwner._possibilitySphereRoot.position - camera.transform.position;
+		// The sphere floats well above eye height. Measure distance on the
+		// camp floor so players need not jump to confirm or remain ready.
+		var horizontal = Vector3.ProjectOnPlane(delta, TriggerOwner.transform.up).sqrMagnitude;
+		_nearSphere = horizontal <= 12.25f && delta.sqrMagnitude < 64f
+			&& (delta.sqrMagnitude < .7f || Vector3.Dot(camera.transform.forward, delta.normalized) > .78f);
+		if (Voted && (horizontal > 25f || delta.sqrMagnitude > 100f) && NetworkTime.time > _retryAt)
+		{
+			Request(RecitalAction.Cancel);
+			_retryAt = NetworkTime.time + .5;
+		}
+		if (_phase == Phase.Replay) AutoStep();
+		if (_phase == Phase.Free) PrepareExercise();
+		if (!Application.isFocused || OWTime.IsPaused() || PlayerState.InConversation() ||
+			QSB.TravelJournal.TravelJournalManager.IsOpen || QSB.HelmetRadio.HelmetRadioManager.MenuOpen)
+		{
+			_autoSince = _releaseSince = -1;
+			HidePerformanceUI();
+			return;
+		}
+		ProcessInteractionInput();
+		UpdatePerformanceUI();
 	}
 
-	private static void Play(AudioSource source, AudioClip clip, float start)
+	private void ProcessInteractionInput()
 	{
-		source.Stop();
-		source.clip = clip;
-		source.time = start;
-		source.volume = .65f;
-		source.Play();
+		if (!EnablePlayerPerformance) return;
+		switch (_phase)
+		{
+			case Phase.Choose:
+			case Phase.Together:
+				if (OWInput.GetInputMode() != InputMode.Character || OWInput.IsChangePending()) return;
+				if (_invitation != null && _phase == Phase.Choose && _state.Countdown == 0 && _travelers.Contains(_invitation))
+				{
+					_near = _invitation;
+					_invitation = null;
+					Change(Phase.Guide);
+					return;
+				}
+				if (_nearSphere && OWInput.IsNewlyPressed(InputLibrary.interact, InputMode.Character)
+					&& _state.Stage != RecitalStage.Playing)
+				{
+					Request(Voted ? RecitalAction.Cancel : RecitalAction.Ready);
+					return;
+				}
+				if (Voted || _state.Countdown > 0 || _state.Stage == RecitalStage.Collapse) return;
+				if (_phase == Phase.Together)
+				{
+					if (_selected != null && ChangeKey) { PrepareExercise(); Change(Phase.Free); }
+					return;
+				}
+				if (ChangeKey) _releaseSince = Time.unscaledTime;
+				if (_releaseSince >= 0 && (Time.unscaledTime - _releaseSince >= .65f || !Held))
+				{
+					if (_selected != null && Time.unscaledTime - _releaseSince >= .65f) Request(RecitalAction.Release);
+					else if (_travelers.Length > 0)
+					{
+						_near = _travelers[(Array.IndexOf(_travelers, _selected) + 1) % _travelers.Length];
+						Change(Phase.Guide);
+					}
+					_releaseSince = -1;
+				}
+				break;
+			case Phase.Guide:
+				if (Yes && _near != null)
+				{
+					Request(RecitalAction.Select, Instrument(_near));
+					Change(Phase.Choose);
+				}
+				else if (No || Cancel) Change(Phase.Choose);
+				else if (ChangeKey && _travelers.Length > 0) _near = _travelers[(Array.IndexOf(_travelers, _near) + 1) % _travelers.Length];
+				break;
+			case Phase.Mode:
+				PrepareExercise();
+				if (Yes && _exercise.Count > 0) Change(Phase.Manual);
+				else if (No) BeginAuto();
+				break;
+			case Phase.Manual:
+			case Phase.Free:
+				if (_phase == Phase.Free && (Cancel || ChangeKey)) { Change(Phase.Together); break; }
+				if (_phase == Phase.Manual && ChangeKey) { _next = 0; break; }
+				if (!AutoHeld) _autoSince = -1;
+				else if (_autoSince < 0) _autoSince = Time.unscaledTime;
+				else if (_phase == Phase.Manual && Time.unscaledTime - _autoSince >= .55f) { BeginAuto(); break; }
+				var key = ReadKey();
+				if (key < 0) return;
+				Sound(key);
+				if (_phase == Phase.Manual && key == _exercise[_next].Key && ++_next == _exercise.Count) Finish();
+				break;
+		}
 	}
 
-	private void Replay()
+	private void BeginAuto()
 	{
-		var stem = _selected._signal.GetOWAudioSource()?.clip;
-		var lead = _track != null ? _track.Clip : stem;
-		if (lead == null) { Finish(); return; }
-		Play(_voice, lead, _from);
-		if (stem != null && stem != lead && Mathf.Abs(stem.length - lead.length) < .2f)
-			Play(_instrument, stem, _from);
-		_stopAt = Time.time + _to - _from;
+		if (!EnablePlayerPerformance) return;
 		Change(Phase.Replay);
+		_nextAuto = NetworkTime.time + PlayKey(Me, AutoExcerpt);
+		Request(RecitalAction.Note, AutoExcerpt);
+	}
+
+	private void AutoStep()
+	{
+		if (!EnablePlayerPerformance) return;
+		if (NetworkTime.time >= _nextAuto) Finish();
 	}
 
 	private void Finish()
 	{
-		NetworkClient.Send(new RecitalRequest { Round = _round, Completed = true });
-		Change(Phase.Waiting);
+		if (!EnablePlayerPerformance) return;
+		Request(RecitalAction.Finish);
+		Change(Phase.Together);
 	}
 
 	private void EnsurePromptsRegistered()
 	{
+		if (!EnablePlayerPerformance)
+		{
+			return;
+		}
+
 		if (_promptsRegistered)
 		{
 			return;
@@ -322,7 +388,8 @@ public partial class QSBInflationTrigger
 
 	private void UpdatePerformanceUI()
 	{
-		if (_localTouched || _phase < Phase.Choose)
+		if (!EnablePlayerPerformance) return;
+		if (_phase < Phase.Choose || (_phase is Phase.Choose or Phase.Together && QSB.HUD.FinaleHud.Suppressed))
 		{
 			HidePerformanceUI();
 			return;
@@ -330,7 +397,7 @@ public partial class QSBInflationTrigger
 
 		EnsurePromptsRegistered();
 
-		if (_phase is Phase.TakeSeat or Phase.Return)
+		if (_phase == Phase.TakeSeat)
 		{
 			if (_interactPrompt != null) _interactPrompt.SetVisibility(false);
 			if (_statusPrompt != null) _statusPrompt.SetVisibility(false);
@@ -338,46 +405,37 @@ public partial class QSBInflationTrigger
 			_recitalCanvas.SetActive(true);
 			_fadePanel.SetActive(true);
 			_dialogueBoxRoot.SetActive(false);
-			var alpha = Mathf.Clamp01(1.3f - Mathf.Abs(Time.time - _since - .4f) * 3f);
-			_fadeImage.color = new Color(0f, 0f, 0f, alpha);
+			var elapsed = (float)(NetworkTime.time - _state.StartAt);
+			var alpha = Mathf.Clamp01(1.35f - Mathf.Abs(elapsed - 1f) * 2.6f);
+			_fadeImage.color = elapsed < 1f ? new Color(1f, .72f, .35f, alpha) : new Color(0f, 0f, 0f, alpha);
 			return;
 		}
 
-		// Passive / world interaction prompts use vanilla ScreenPrompt + PromptManager.
-		if (_talking == null && _phase is Phase.Choose or Phase.Growing or Phase.Together)
+		if (_phase is Phase.Choose or Phase.Together)
 		{
 			if (_recitalCanvas != null) _recitalCanvas.SetActive(false);
-
-			if (_members == null)
+			var pad = Pad != null;
+			var change = pad ? "RB" : "R";
+			string status = null;
+			var voting = _state.Stage != RecitalStage.Playing;
+			if (_state.Countdown > 0)
 			{
-				ShowScreenPrompts(interactText: null, statusText: Chinese ? "正在搜寻信号……" : "Searching for a signal…");
-				return;
+				var left = Mathf.Max(0, Mathf.CeilToInt((float)(_state.Countdown - NetworkTime.time)));
+				status = Chinese ? $"我们准备好了  {left}" : $"Ready to depart  {left}";
 			}
-
-			if (_phase == Phase.Choose)
-			{
-				if (_near == null)
-				{
-					ShowScreenPrompts(interactText: null, statusText: Chinese ? "靠近旅行者，接过一件乐器" : "Approach a traveler to borrow an instrument");
-				}
-				else
-				{
-					var label = _near._signal.GetName() == SignalName.Traveler_Esker
-						? (Chinese ? "与埃斯科交谈" : "Talk to Esker")
-						: (Chinese ? "接过乐器" : "Take the instrument");
-					ShowScreenPrompts(interactText: label, statusText: null);
-				}
-				return;
-			}
-
-			if (_near != null)
-			{
-				ShowScreenPrompts(interactText: Chinese ? "交谈" : "Talk", statusText: null);
-			}
-			else
-			{
-				ShowScreenPrompts(interactText: null, statusText: null);
-			}
+			else if (_state.Ready.Length > 0 && !Voted)
+				status = Chinese ? $"{_state.Ready.Length}/{_state.Members.Length} 位旅人准备出发" : $"{_state.Ready.Length}/{_state.Members.Length} ready to depart";
+			else if (!Voted && _phase == Phase.Choose)
+				status = _selected == null
+					? (Chinese ? $"与旅人交谈借用乐器  [{change}] 选择乐器" : $"Talk to a traveler  [{change}] Choose instrument")
+					: (Chinese ? $"{_state.Musicians.Length}/{_state.Members.Length} 位旅人准备演奏  [{change}] 更换  [长按] 放下" : $"{_state.Musicians.Length}/{_state.Members.Length} ready  [{change}] Change  [Hold] Release");
+			else if (!voting)
+				status = Chinese ? $"{_state.Finished.Length}/{_state.Musicians.Length} 位旅人已完成" : $"{_state.Finished.Length}/{_state.Musicians.Length} finished";
+			else if (_selected != null && !Voted)
+				status = Chinese ? $"[{change}] 自由演奏" : $"[{change}] Free play";
+			ShowScreenPrompts(_nearSphere && voting
+				? Voted ? (Chinese ? "取消等待" : "Cancel") : (Chinese ? "触碰新的宇宙" : "Touch the new universe")
+				: null, status);
 			return;
 		}
 
@@ -397,37 +455,22 @@ public partial class QSBInflationTrigger
 		_progressRowRoot.SetActive(false);
 		_continueRowRoot.SetActive(false);
 
-		if (_talking != null)
-		{
-			ShowSpeaker(_talking._signal.GetName());
-			_dialogueBodyText.gameObject.SetActive(true);
-			_dialogueBodyText.text = Farewell(_talking._signal.GetName());
-			OWUIFactory.RefreshTextFont(_dialogueBodyText);
-
-			_continueRowRoot.SetActive(true);
-			_continueBadge.SetKey(Key.E);
-			_continueLabel.text = Chinese ? "继续" : "Continue";
-			OWUIFactory.RefreshTextFont(_continueLabel);
-			return;
-		}
-
 		switch (_phase)
 		{
 			case Phase.Guide:
-				ShowSpeaker(SignalName.Traveler_Esker);
+				var name = _near._signal.GetName();
+				ShowSpeaker(name);
 				_dialogueBodyText.gameObject.SetActive(true);
-				_dialogueBodyText.text = Chinese
-					? "在月球上想念大家的时候，我会吹起口哨。你也想试试吗？"
-					: "When I missed everyone on the moon, I would whistle. Want to try?";
+				_dialogueBodyText.text = Invitation(name);
 				OWUIFactory.RefreshTextFont(_dialogueBodyText);
 				ShowOptions(
-					(Key.Digit1, Chinese ? "教我吹口哨" : "Teach me"),
-					(Key.Digit2, Chinese ? "我想试试其他乐器" : "I'll try another instrument"));
+					(Key.Digit1, name == SignalName.Traveler_Esker ? (Chinese ? "教我吹口哨" : "Teach me to whistle") : (Chinese ? "借我试试" : "Let me try")),
+					(Key.Digit2, Chinese ? "待会儿见" : "See you later"));
 				break;
 
 			case Phase.Mode:
 				if (_selected != null) ShowSpeaker(_selected._signal.GetName());
-				if (_track?.Notes?.Count >= _parts)
+				if (_exercise.Count > 0)
 				{
 					ShowOptions(
 						(Key.Digit1, Chinese ? "自己演奏" : "Play by hand"),
@@ -452,9 +495,9 @@ public partial class QSBInflationTrigger
 				OWUIFactory.RefreshTextFont(_dialogueBodyText);
 				break;
 
-			case Phase.Waiting:
+			case Phase.Free:
 				_dialogueBodyText.gameObject.SetActive(true);
-				_dialogueBodyText.text = Chinese ? "等待同伴的回应……" : "Listening for the others…";
+				_dialogueBodyText.text = Chinese ? "自由演奏  1–7    [R / B] 收起" : "Free play  1–7    [R / B] Exit";
 				_dialogueBodyText.color = OWUITheme.WarmGold;
 				OWUIFactory.RefreshTextFont(_dialogueBodyText);
 				break;
@@ -463,6 +506,7 @@ public partial class QSBInflationTrigger
 
 	private void ShowScreenPrompts(string interactText, string statusText)
 	{
+		if (!EnablePlayerPerformance) return;
 		var canInteract = OWInput.GetInputMode() == InputMode.Character;
 		if (_promptsRegistered)
 		{
@@ -513,6 +557,7 @@ public partial class QSBInflationTrigger
 
 	private void ShowSpeaker(SignalName signal)
 	{
+		if (!EnablePlayerPerformance || _speakerBadge == null || _speakerNameText == null) return;
 		string name = null;
 		try
 		{
@@ -535,6 +580,7 @@ public partial class QSBInflationTrigger
 
 	private void ShowOptions(params (Key key, string text)[] options)
 	{
+		if (!EnablePlayerPerformance || _optionsRoot == null) return;
 		_dialogueBodyText.color = OWUITheme.SoftWhite;
 		_optionsRoot.SetActive(true);
 
@@ -553,17 +599,18 @@ public partial class QSBInflationTrigger
 			}
 			row.Root.SetActive(true);
 			row.KeyBadge.SetKey(options[i].key);
-			row.Label.text = options[i].text;
+			row.Label.text = (Pad != null ? (options[i].key == Key.Digit1 ? "[A] " : "[B] ") : "") + options[i].text;
 			OWUIFactory.RefreshTextFont(row.Label);
 		}
 	}
 
 	private void ShowManualNotes()
 	{
+		if (!EnablePlayerPerformance || _notesRowRoot == null) return;
 		_notesRowRoot.SetActive(true);
 		_progressRowRoot.SetActive(true);
 
-		var notes = _track.Notes.Skip(_next).Take(Math.Min(9, _end - _next)).ToArray();
+		var notes = _exercise.Skip(_next).Take(9).ToArray();
 		while (_noteBadges.Count < notes.Length)
 		{
 			var badge = OWUIFactory.CreateKeyBadge(_notesRowRoot.transform, Key.Digit1, 36f);
@@ -588,9 +635,9 @@ public partial class QSBInflationTrigger
 				: new Color(OWUITheme.SoftWhite.r, OWUITheme.SoftWhite.g, OWUITheme.SoftWhite.b, Mathf.Max(0.42f, 0.95f - i * 0.08f)));
 		}
 
-		_progressCountText.text = $"{_next - _first} / {_end - _first}";
+		_progressCountText.text = $"{_next} / {_exercise.Count}";
 		_autoBadge.SetKey(Key.Tab);
-		_autoHintText.text = Chinese ? "自动演奏" : "Auto";
+		_autoHintText.text = Chinese ? "长按自动演奏   R 重来   手柄 ← ↑ → ↓ X Y A / RT" : "Hold for auto   R retry   Pad ← ↑ → ↓ X Y A / RT";
 		OWUIFactory.RefreshTextFont(_autoHintText);
 	}
 
@@ -618,6 +665,7 @@ public partial class QSBInflationTrigger
 
 	private void EnsureRecitalCanvasBuilt()
 	{
+		if (!EnablePlayerPerformance) return;
 		if (_recitalCanvas != null)
 		{
 			return;
@@ -750,14 +798,14 @@ public partial class QSBInflationTrigger
 		_recitalCanvas.SetActive(false);
 	}
 
-	private static string Farewell(SignalName name) => name switch
+	private static string Invitation(SignalName name) => name switch
 	{
-		SignalName.Traveler_Esker => Chinese ? "听见了吗？这一次，大家都在篝火旁。" : "Hear that? This time we're all by the fire.",
-		SignalName.Traveler_Chert => Chinese ? "星星熄灭以后，我还听见你们在打拍子。" : "Even after the stars went out, you kept the beat.",
-		SignalName.Traveler_Riebeck => Chinese ? "刚才我有点害怕。听见你们一个接一个回来，就好多了。" : "I was scared. Hearing you come back one by one helped.",
-		SignalName.Traveler_Gabbro => Chinese ? "宇宙都结束了，你们还有空聚一聚。真好。" : "You found time to meet up at the end of everything. Nice.",
-		SignalName.Traveler_Feldspar => Chinese ? "连宇宙尽头都能找到彼此！你们真有一手！" : "Finding one another all the way out here! Quite a feat!",
-		SignalName.Traveler_Nomai => Chinese ? "你们共同见证了终点。现在，请一起观察开端。" : "You witnessed the end together. Now observe the beginning.",
-		_ => Chinese ? "原来，隔了这么久，依然有人回应。" : "After all this time, someone still answers."
+		SignalName.Traveler_Esker => Chinese ? "在月球上想念大家的时候，我会吹起口哨。你也想试试吗？" : "I used to whistle when I missed everyone. Want to try?",
+		SignalName.Traveler_Chert => Chinese ? "还有时间打几个拍子。鼓槌给你？" : "Time for a few more beats. Want the drumsticks?",
+		SignalName.Traveler_Riebeck => Chinese ? "我想听听你们一起演奏的声音。借你我的班卓琴吧？" : "I'd like to hear you all play. Borrow my banjo?",
+		SignalName.Traveler_Gabbro => Chinese ? "歇够了，朋友？换你来吹一曲吧。" : "Rested up, pal? Your turn on the flute.",
+		SignalName.Traveler_Feldspar => Chinese ? "来，试试这把口琴！让我听听你的本事。" : "Give this harmonica a go! Show me what you've got.",
+		SignalName.Traveler_Nomai => Chinese ? "我很好奇，你们会怎样回应彼此？请试试这些琴键。" : "How will you answer one another? Try these keys.",
+		_ => Chinese ? "我想听一听，你们会用它奏出怎样的声音。" : "I would like to hear what you play with this."
 	};
 }

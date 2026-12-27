@@ -28,10 +28,27 @@ public class RespawnManager : MonoBehaviour, IAddComponentOnStart
 	private void Awake()
 	{
 		Instance = this;
-		QSBSceneManager.OnSceneLoaded += (_, newScene, inUniverse)
-			=> Delay.RunWhen(
-				() => Locator.GetMarkerManager() != null,
-				() => Init(newScene, inUniverse, true));
+		QSBSceneManager.OnSceneLoaded += (_, newScene, inUniverse) =>
+		{
+			if (!inUniverse)
+			{
+				return;
+			}
+
+			var revision = QSBSceneManager.SceneRevision;
+			Delay.RunWhen(
+				() => QSBSceneManager.SceneRevision != revision || !QSBCore.IsInMultiplayer
+					|| (Locator.GetMarkerManager() != null && PlayerTransformSync.LocalInstance != null),
+				() =>
+				{
+					if (QSBSceneManager.SceneRevision != revision || !QSBCore.IsInMultiplayer)
+					{
+						return;
+					}
+
+					Init(newScene, true, true);
+				});
+		};
 		QSBNetworkManager.singleton.OnClientConnected += OnConnected;
 		QSBNetworkManager.singleton.OnClientDisconnected += OnDisconnected;
 
@@ -43,18 +60,37 @@ public class RespawnManager : MonoBehaviour, IAddComponentOnStart
 
 	private void OnConnected()
 	{
-		if (QSBSceneManager.IsInUniverse)
+		if (!QSBSceneManager.IsInUniverse)
 		{
-			Delay.RunWhen(
-				() => PlayerTransformSync.LocalInstance != null,
-				() => Init(QSBSceneManager.CurrentScene, true));
+			return;
 		}
+
+		var revision = QSBSceneManager.SceneRevision;
+		var scene = QSBSceneManager.CurrentScene;
+		Delay.RunWhen(
+			() => QSBSceneManager.SceneRevision != revision || !QSBCore.IsInMultiplayer
+				|| (Locator.GetMarkerManager() != null && PlayerTransformSync.LocalInstance != null),
+			() =>
+			{
+				if (QSBSceneManager.SceneRevision != revision || !QSBCore.IsInMultiplayer)
+				{
+					return;
+				}
+
+				Init(scene, true);
+			});
 	}
 
 	private void OnDisconnected(TransportError error, string reason)
 	{
-		_owRecoveryPoint?.SetActive(true);
-		_qsbRecoveryPoint?.SetActive(false);
+		if (_owRecoveryPoint != null)
+		{
+			_owRecoveryPoint.SetActive(true);
+		}
+		if (_qsbRecoveryPoint != null)
+		{
+			_qsbRecoveryPoint.SetActive(false);
+		}
 	}
 
 	private void Init(OWScene newScene, bool inUniverse, bool fromSceneLoad = false)
@@ -91,7 +127,8 @@ public class RespawnManager : MonoBehaviour, IAddComponentOnStart
 
 		if (_owRecoveryPoint == null)
 		{
-			_owRecoveryPoint = GameObject.Find("Systems_Supplies/PlayerRecoveryPoint");
+			_owRecoveryPoint = Locator.GetShipTransform()?.Find("Module_Supplies/Systems_Supplies/PlayerRecoveryPoint")?.gameObject
+				?? GameObject.Find("Systems_Supplies/PlayerRecoveryPoint");
 		}
 
 		if (_owRecoveryPoint == null)
@@ -130,14 +167,23 @@ public class RespawnManager : MonoBehaviour, IAddComponentOnStart
 
 	public void TriggerRespawnMap()
 	{
-		Locator.GetPauseCommandListener().RemovePauseCommandLock();
+		var pauseListener = Locator.GetPauseCommandListener();
+		if (pauseListener != null && pauseListener._pauseCommandLockCount > 0)
+		{
+			pauseListener.RemovePauseCommandLock();
+		}
 		QSBPatchManager.DoPatchType(QSBPatchTypes.RespawnTime);
-		Delay.RunNextFrame(() => GlobalMessenger.FireEvent("TriggerObservatoryMap"));
+		Delay.RunNextFrame(() =>
+		{
+			if (QSBPlayerManager.LocalPlayer?.IsDead == true && QSBSceneManager.CurrentScene == OWScene.SolarSystem)
+			{
+				GlobalMessenger.FireEvent("TriggerObservatoryMap");
+			}
+		});
 	}
 
 	public void Respawn()
 	{
-		var mapController = FindObjectOfType<MapController>();
 		QSBPatchManager.DoUnpatchType(QSBPatchTypes.RespawnTime);
 
 		var playerSpawner = FindObjectOfType<PlayerSpawner>();
@@ -162,7 +208,8 @@ public class RespawnManager : MonoBehaviour, IAddComponentOnStart
 			spawn.OnSpawnPlayer();
 		}
 
-		mapController.ExitMapView();
+		var mapController = Locator.GetMapController();
+		if (mapController != null && mapController._isMapMode) mapController.ExitMapView();
 
 		var cameraEffectController = Locator.GetPlayerCamera().GetComponent<PlayerCameraEffectController>();
 		cameraEffectController.OpenEyes(1f);

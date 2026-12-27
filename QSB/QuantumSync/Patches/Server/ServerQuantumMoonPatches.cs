@@ -1,4 +1,4 @@
-﻿using HarmonyLib;
+using HarmonyLib;
 using QSB.Messaging;
 using QSB.Patches;
 using QSB.Player;
@@ -16,35 +16,93 @@ public class ServerQuantumMoonPatches : QSBPatch
 {
 	public override QSBPatchTypes Type => QSBPatchTypes.OnServerClientConnect;
 
+	internal static bool IsPlayerInMoon(QuantumMoon moon, PlayerInfo player) =>
+		player != null
+		&& !player.IsDeadOrAwaitingRespawn
+		&& (player.IsLocalPlayer ? moon._isPlayerInside : player.IsInMoon);
+
+	internal static bool IsPlayerInShrine(QuantumMoon moon, PlayerInfo player) =>
+		player != null
+		&& !player.IsDeadOrAwaitingRespawn
+		&& (player.IsLocalPlayer ? moon.IsPlayerInsideShrine() : player.IsInShrine);
+
+	internal static bool AnyOtherLivingPlayerInMoon(QuantumMoon moon, uint excludePlayerId) =>
+		QSBPlayerManager.PlayerList.Any(x => x.PlayerId != excludePlayerId && IsPlayerInMoon(moon, x));
+
+	public static bool RequestSixthLocationVortexExit(QuantumMoon moon, uint requesterId)
+	{
+		if (!QSBCore.IsHost || moon == null || moon._stateIndex != 5 || moon._hasSunCollapsed || moon.IsLockedByProbeSnapshot())
+		{
+			return false;
+		}
+
+		if (AnyOtherLivingPlayerInMoon(moon, requesterId))
+		{
+			return false;
+		}
+
+		moon._lastCollapseTime = 0f;
+		moon._collapseToIndex = 1;
+		var transit = MoonTransit.For(moon);
+		transit.PivotPlayer = requesterId;
+		try { return moon.Collapse(true); }
+		finally
+		{
+			transit.PivotPlayer = 0;
+			moon._collapseToIndex = -1;
+		}
+	}
+
 	[HarmonyPrefix]
 	[HarmonyPatch(typeof(QuantumMoon), nameof(QuantumMoon.ChangeQuantumState))]
 	public static bool ChangeQuantumState(QuantumMoon __instance, bool skipInstantVisibilityCheck, out bool __result)
 	{
 		var foundNewPosition = false;
+		var isSixthLocationVortexExit = __instance._stateIndex == 5 && __instance._collapseToIndex == 1;
 
 		// invisible players do not take part in quantum observation, including the moon/shrine checks
-		var playersInQuantumMoon = QSBPlayerManager.PlayerList.Where(x => x.IsInMoon && PlayerInterference.CanInfluenceWorld(x));
-		var (_, playersWhoCanSeeQuantumMoon) = QuantumManager.IsVisibleUsingCameraFrustum((ShapeVisibilityTracker)__instance._visibilityTracker, skipInstantVisibilityCheck);
+		var transit = MoonTransit.For(__instance);
+		var excludedPlayer = transit.Exiting != 0 ? transit.Exiting : transit.Entering;
+		// A player leaving the fog is no longer in the moon, even if their exit
+		// notice has not reached the host yet.
+		var playersInQuantumMoon = QSBPlayerManager.PlayerList.Where(x =>
+			(transit.Exiting == 0 || x.PlayerId != transit.Exiting)
+			&& IsPlayerInMoon(__instance, x) && PlayerInterference.CanInfluenceWorld(x));
 		var shrineLit = QuantumManager.Shrine != null && QuantumManager.Shrine.IsPlayerInDarkness();
-		var playersInQuantumShrine = QSBPlayerManager.PlayerList.Where(x => x.IsInShrine && PlayerInterference.CanInfluenceWorld(x));
-		var playersNotInQuantumShrine = QSBPlayerManager.PlayerList.Where(x => !x.IsInShrine && PlayerInterference.CanInfluenceWorld(x));
+		var playersInQuantumShrine = QSBPlayerManager.PlayerList.Where(x =>
+			(transit.Exiting == 0 || x.PlayerId != transit.Exiting)
+			&& IsPlayerInShrine(__instance, x) && PlayerInterference.CanInfluenceWorld(x));
 
-		// If any of the players in the moon are not in the shrine
-		if (playersInQuantumMoon.Any(x => !x.IsInShrine))
+		if (isSixthLocationVortexExit)
 		{
-			__result = false;
-			return false;
+			if (__instance._hasSunCollapsed || __instance.IsLockedByProbeSnapshot())
+			{
+				__instance._collapseToIndex = -1;
+				__result = false;
+				return false;
+			}
+		}
+		else
+		{
+			// If any of the players in the moon are not in the shrine
+			if (playersInQuantumMoon.Any(x => !IsPlayerInShrine(__instance, x)))
+			{
+				__result = false;
+				return false;
+			}
 		}
 
-		// If any of the players outside the shrine can see the moon
-		if (playersNotInQuantumShrine.Any(x => playersWhoCanSeeQuantumMoon.Contains(x) && !QuantumMoonPatches.GetTransformInFog(Locator.GetQuantumMoon(), x.CameraBody.transform)))
+		// If any of the players outside the shrine can see the moon.
+		// At the Sixth Location (10 km away and hidden via _deactivateAtEye), camera frustum checks
+		// from outside players only produce false positives, so skip this for vortex exits.
+		if (!isSixthLocationVortexExit && QuantumMoonPatches.HasOutsideObserver(__instance, excludedPlayer))
 		{
 			__result = false;
 			return false;
 		}
 
 		// If there are players in the shrine and the shrine is not lit
-		if (playersInQuantumShrine.Count() != 0 && !shrineLit)
+		if (!isSixthLocationVortexExit && playersInQuantumShrine.Count() != 0 && !shrineLit)
 		{
 			__result = false;
 			return false;
@@ -54,11 +112,16 @@ public class ServerQuantumMoonPatches : QSBPatch
 
 		if (anyPlayerInQM && __instance._hasSunCollapsed)
 		{
+			if (isSixthLocationVortexExit)
+			{
+				__instance._collapseToIndex = -1;
+			}
+
 			__result = false;
 			return false;
 		}
 
-		if (Time.time - __instance._playerWarpTime < 1f)
+		if (!isSixthLocationVortexExit && Time.time - __instance._playerWarpTime < 1f)
 		{
 			__result = false;
 			return false;
@@ -82,7 +145,12 @@ public class ServerQuantumMoonPatches : QSBPatch
 					Physics.SyncTransforms();
 				}
 
-				if (skipInstantVisibilityCheck || anyPlayerInQM || !__instance.CheckVisibilityInstantly())
+				var canMove = isSixthLocationVortexExit
+					? (!QuantumManager.IsVisibleToOtherPlayers(__instance) || i == 9)
+					: (skipInstantVisibilityCheck
+						? !QuantumMoonPatches.HasOutsideObserver(__instance, excludedPlayer)
+						: (anyPlayerInQM || !__instance.CheckVisibilityInstantly()));
+				if (canMove)
 				{
 					MoveMoon(__instance, targetPosition, bodyToOrbit, stateIndex, onUnitSphere, ref foundNewPosition);
 					break;
@@ -101,6 +169,11 @@ public class ServerQuantumMoonPatches : QSBPatch
 			DealWithNewPosition(__instance);
 			__result = true;
 			return false;
+		}
+
+		if (isSixthLocationVortexExit)
+		{
+			__instance._collapseToIndex = -1;
 		}
 
 		__result = false;
@@ -186,7 +259,9 @@ public class ServerQuantumMoonPatches : QSBPatch
 				: (__instance._stateSkipCounts[k] + 1);
 		}
 
-		new MoonStateChangeMessage(stateIndex, onUnitSphere, orbitAngle).Send();
+		var transit = MoonTransit.For(__instance);
+		transit.Advance();
+		new MoonStateChangeMessage(stateIndex, onUnitSphere, orbitAngle, transit.PivotPlayer).Send();
 	}
 
 	private static void DealWithNewPosition(QuantumMoon __instance)

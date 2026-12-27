@@ -7,5 +7,12 @@ public class QuantumShuffleMessage : QSBWorldObjectMessage<QSBQuantumShuffleObje
 {
 	public QuantumShuffleMessage(int[] indexArray) : base(indexArray) { }
 
-	public override void OnReceiveRemote() => WorldObject.ShuffleObjects(Data);
+	public override void OnReceiveRemote()
+	{
+		if (WorldObject == null || WorldObject.ControllingPlayer != From)
+		{
+			return;
+		}
+		WorldObject.ShuffleObjects(Data);
+	}
 }

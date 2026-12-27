@@ -10,6 +10,7 @@ namespace QSB.WorldSync.Messages;
 internal class RequestHashBreakdownMessage : QSBMessage<string>
 {
 	public RequestHashBreakdownMessage(string managerName) : base(managerName) { }
+	public override bool AllowRelay(bool fromHost) => fromHost;
 
 	public override void OnReceiveRemote()
 	{

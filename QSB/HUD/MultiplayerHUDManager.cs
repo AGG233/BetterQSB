@@ -26,6 +26,7 @@ public class MultiplayerHUDManager : MonoBehaviour, IAddComponentOnStart
 	private Transform _textChat;
 	private InputField _inputField;
 	private Material _markerMaterial;
+	private int _initializedSceneRevision = -1;
 
 	public static Sprite UnknownSprite;
 	public static Sprite DeadSprite;
@@ -56,6 +57,8 @@ public class MultiplayerHUDManager : MonoBehaviour, IAddComponentOnStart
 		Instance = this;
 
 		GlobalMessenger.AddListener(OWEvents.WakeUp, OnWakeUp);
+		GlobalMessenger<DeathType>.AddListener("PlayerDeath", OnPlayerDeath);
+		QSBSceneManager.OnSceneLoaded += OnSceneLoaded;
 
 		QSBPlayerManager.OnAddPlayer += OnAddPlayer;
 		QSBPlayerManager.OnRemovePlayer += OnRemovePlayer;
@@ -64,6 +67,71 @@ public class MultiplayerHUDManager : MonoBehaviour, IAddComponentOnStart
 		DeadSprite = QSBCore.HUDAssetBundle.LoadAsset<Sprite>("Assets/MULTIPLAYER_UI/playerbox_dead.png");
 		ShipSprite = QSBCore.HUDAssetBundle.LoadAsset<Sprite>("Assets/MULTIPLAYER_UI/playerbox_ship.png");
 		SpaceSprite = QSBCore.HUDAssetBundle.LoadAsset<Sprite>("Assets/MULTIPLAYER_UI/playerbox_space.png");
+	}
+
+	private void OnDestroy()
+	{
+		CloseChat();
+		GlobalMessenger.RemoveListener(OWEvents.WakeUp, OnWakeUp);
+		GlobalMessenger<DeathType>.RemoveListener("PlayerDeath", OnPlayerDeath);
+		QSBSceneManager.OnSceneLoaded -= OnSceneLoaded;
+		QSBPlayerManager.OnAddPlayer -= OnAddPlayer;
+		QSBPlayerManager.OnRemovePlayer -= OnRemovePlayer;
+		if (Instance == this)
+		{
+			Instance = null;
+		}
+	}
+
+	private void OnPlayerDeath(DeathType deathType) => CloseChat();
+
+	private void CloseChat()
+	{
+		if (!_writingMessage) return;
+		_writingMessage = false;
+
+		// Death or the pause menu may have pushed another mode since chat
+		// opened. Remove only our entry, keeping the current mode intact.
+		var stack = BaseInputManager._inputModeLimitedStack;
+		var index = stack == null ? -1 : Array.IndexOf(stack, InputMode.KeyboardInput);
+		if (index == 0) OWInput.RestorePreviousInputs();
+		else if (index > 0)
+		{
+			Array.Copy(stack, index + 1, stack, index, stack.Length - index - 1);
+			stack[stack.Length - 1] = InputMode.None;
+		}
+
+		if (_inputField == null) return;
+		_inputField.DeactivateInputField();
+		_inputField.text = "";
+		var events = UnityEngine.EventSystems.EventSystem.current;
+		if (events != null && events.currentSelectedGameObject == _inputField.gameObject)
+			events.SetSelectedGameObject(null);
+	}
+
+	private void OnSceneLoaded(OWScene oldScene, OWScene newScene, bool isInUniverse)
+	{
+		CloseChat();
+		if (!QSBCore.IsInMultiplayer || newScene != OWScene.EyeOfTheUniverse)
+		{
+			return;
+		}
+
+		var revision = QSBSceneManager.SceneRevision;
+		Delay.RunWhen(
+			() => QSBSceneManager.SceneRevision != revision || !QSBCore.IsInMultiplayer || TryFindHudCanvas() != null,
+			() =>
+			{
+				if (QSBSceneManager.SceneRevision != revision || !QSBCore.IsInMultiplayer)
+				{
+					return;
+				}
+
+				if (_initializedSceneRevision != revision)
+				{
+					OnWakeUp();
+				}
+			});
 	}
 
 	private const int LINE_COUNT = 10;
@@ -161,11 +229,14 @@ public class MultiplayerHUDManager : MonoBehaviour, IAddComponentOnStart
 
 		_textChat.Find("Messages").Find("Message").GetComponent<Text>().text = finalText;
 
-		if (Locator.GetPlayerSuit().IsWearingHelmet())
+		if (Locator.GetPlayerSuit()?.IsWearingHelmet() == true)
 		{
 			var audioController = Locator.GetPlayerAudioController();
-			audioController.PlayNotificationTextScrolling();
-			Delay.RunFramesLater(10, () => audioController.StopNotificationTextScrolling());
+			if (audioController != null)
+			{
+				audioController.PlayNotificationTextScrolling();
+				Delay.RunFramesLater(10, () => audioController?.StopNotificationTextScrolling());
+			}
 		}
 
 		_textChat.GetComponent<CanvasGroup>().alpha = 1;
@@ -175,17 +246,20 @@ public class MultiplayerHUDManager : MonoBehaviour, IAddComponentOnStart
 
 	private void Update()
 	{
-		if (!QSBWorldSync.AllObjectsReady || _playerList == null)
-		{
+		if (_writingMessage && (!QSBCore.IsInMultiplayer || !QSBWorldSync.AllObjectsReady
+			|| QSBSpectateInput.IsSpectating || _inputField == null || PlayerState.IsDead()
+			|| (OWInput.GetInputMode() != InputMode.KeyboardInput && !OWInput.IsChangePending())))
+			CloseChat();
+
+		if (!QSBWorldSync.AllObjectsReady || _playerList == null || _textChat == null || _inputField == null)
 			return;
-		}
 
-		_playerList.gameObject.SetActive(ServerSettingsManager.ShowExtraHUD);
+		_playerList.gameObject.SetActive(ServerSettingsManager.ShowExtraHUD && QSBSceneManager.CurrentScene != OWScene.EyeOfTheUniverse);
 
-		var inSuit = Locator.GetPlayerSuit().IsWearingHelmet();
+		var inSuit = Locator.GetPlayerSuit()?.IsWearingHelmet() == true;
 
 		var slashPressed = Keyboard.current != null && Keyboard.current[Key.Slash].wasPressedThisFrame;
-		if (!Companion.CompanionSession.BlockShortcuts && !QSBSpectateInput.IsSpectating && !_writingMessage && inSuit && QSBCore.TextChatInput
+		if (!Companion.CompanionSession.BlockShortcuts && !QSBSpectateInput.IsSpectating && !_writingMessage && !OWInput.IsChangePending() && !PlayerState.IsDead() && inSuit && QSBCore.TextChatInput
 			&& (OWInput.IsNewlyPressed(InputLibrary.enter, InputMode.Character)
 				|| (slashPressed && OWInput.IsInputMode(InputMode.Character))))
 		{
@@ -196,11 +270,17 @@ public class MultiplayerHUDManager : MonoBehaviour, IAddComponentOnStart
 
 			if (slashPressed)
 			{
-				Delay.RunNextFrame(() => _inputField.text = "/");
+				Delay.RunNextFrame(() =>
+				{
+					if (_writingMessage && _inputField != null)
+					{
+						_inputField.text = "/";
+					}
+				});
 			}
 		}
 
-		if (_writingMessage && Keyboard.current != null && Keyboard.current[Key.UpArrow].wasPressedThisFrame)
+		if (_writingMessage && Keyboard.current != null && Keyboard.current[Key.UpArrow].wasPressedThisFrame && previousMessages.Count > 0)
 		{
 			var currentText = _inputField.text;
 
@@ -223,12 +303,8 @@ public class MultiplayerHUDManager : MonoBehaviour, IAddComponentOnStart
 
 		if (OWInput.IsNewlyPressed(InputLibrary.enter, InputMode.KeyboardInput) && _writingMessage)
 		{
-			OWInput.RestorePreviousInputs();
-			_writingMessage = false;
-			_inputField.DeactivateInputField();
-
 			var message = _inputField.text;
-			_inputField.text = "";
+			CloseChat();
 			message = message.Replace("\n", "").Replace("\r", "");
 
 			previousMessages.Push(message);
@@ -244,8 +320,7 @@ public class MultiplayerHUDManager : MonoBehaviour, IAddComponentOnStart
 
 		if (OWInput.IsNewlyPressed(InputLibrary.escape, InputMode.KeyboardInput) && _writingMessage)
 		{
-			OWInput.RestorePreviousInputs();
-			_writingMessage = false;
+			CloseChat();
 		}
 
 		if (_writingMessage)
@@ -309,6 +384,24 @@ public class MultiplayerHUDManager : MonoBehaviour, IAddComponentOnStart
 		_ => throw new ArgumentOutOfRangeException(nameof(name), name, null),
 	};
 
+	private static Transform TryFindHudCanvas()
+	{
+		var playerCamera = Locator.GetPlayerCamera();
+		var hudController = playerCamera?.transform.Find("Helmet/HUDController")?.GetComponent<HUDCanvas>();
+		var hudCamera = hudController?._hudCamera;
+		return hudCamera?.transform.parent?.Find("UICanvas");
+	}
+
+	internal static void PositionGroup(RectTransform rect)
+	{
+		rect.anchorMin = new Vector2(1, 0.5f);
+		rect.anchorMax = new Vector2(1, 0.5f);
+		rect.sizeDelta = new Vector2(100, 100);
+		rect.anchoredPosition3D = new Vector3(-267, 0, 0);
+		rect.localRotation = Quaternion.identity;
+		rect.localScale = Vector3.one;
+	}
+
 	private void OnWakeUp()
 	{
 		// singleplayer: no other players, no hud to build.
@@ -317,27 +410,47 @@ public class MultiplayerHUDManager : MonoBehaviour, IAddComponentOnStart
 			return;
 		}
 
-		var hudController = Locator.GetPlayerCamera().transform.Find("Helmet").Find("HUDController").GetComponent<HUDCanvas>();
-		var hudCamera = hudController._hudCamera;
-		var hudCanvas = hudCamera.transform.parent.Find("UICanvas");
+		var revision = QSBSceneManager.SceneRevision;
+		if (_initializedSceneRevision == revision)
+		{
+			return;
+		}
 
-		var multiplayerGroup = Instantiate(QSBCore.HUDAssetBundle.LoadAsset<GameObject>("assets/Prefabs/multiplayergroup.prefab"));
+		var hudCanvas = TryFindHudCanvas();
+		if (hudCanvas == null)
+		{
+			return;
+		}
+
+		var prefab = QSBCore.HUDAssetBundle?.LoadAsset<GameObject>("assets/Prefabs/multiplayergroup.prefab");
+		if (prefab == null)
+		{
+			return;
+		}
+
+		var multiplayerGroup = Instantiate(prefab);
+		if (multiplayerGroup == null)
+		{
+			return;
+		}
+
+		_initializedSceneRevision = revision;
 
 		Delay.RunNextFrame(() =>
 		{
+			if (multiplayerGroup == null || hudCanvas == null)
+			{
+				return;
+			}
+
 			// no idea why this has to be next frame, but it does
 			multiplayerGroup.transform.parent = hudCanvas;
 			multiplayerGroup.transform.localPosition = Vector3.zero;
-			var rect = multiplayerGroup.GetComponent<RectTransform>();
-			rect.anchorMin = new Vector2(1, 0.5f);
-			rect.anchorMax = new Vector2(1, 0.5f);
-			rect.sizeDelta = new Vector2(100, 100);
-			rect.anchoredPosition3D = new Vector3(-267, 0, 0);
-			rect.localRotation = Quaternion.identity;
-			rect.localScale = Vector3.one;
+			PositionGroup(multiplayerGroup.GetComponent<RectTransform>());
 		});
 
 		_playerList = multiplayerGroup.transform.Find("PlayerList");
+		if (QSBSceneManager.CurrentScene == OWScene.EyeOfTheUniverse) _playerList.gameObject.SetActive(false);
 
 		foreach (var player in QSBPlayerManager.PlayerList)
 		{
@@ -349,38 +462,42 @@ public class MultiplayerHUDManager : MonoBehaviour, IAddComponentOnStart
 			}
 		}
 
-		var shipLogMapMode = Resources.FindObjectsOfTypeAll<ShipLogMapMode>()[0];
-		var allShipLogAstroObjects = new List<ShipLogAstroObject>();
-		allShipLogAstroObjects.AddRange(shipLogMapMode._topRow);
-		allShipLogAstroObjects.AddRange(shipLogMapMode._midRow);
-		allShipLogAstroObjects.AddRange(shipLogMapMode._bottomRow);
-
-		Sprite GetSprite(AstroObject.Name name)
+		var shipLogMapModes = Resources.FindObjectsOfTypeAll<ShipLogMapMode>();
+		if (shipLogMapModes != null && shipLogMapModes.Length > 0)
 		{
-			var stringID = AstroObjectNameToStringID(name);
-			var shipLogAstroObject = allShipLogAstroObjects.FirstOrDefault(x => x._id == stringID);
+			var shipLogMapMode = shipLogMapModes[0];
+			var allShipLogAstroObjects = new List<ShipLogAstroObject>();
+			allShipLogAstroObjects.AddRange(shipLogMapMode._topRow);
+			allShipLogAstroObjects.AddRange(shipLogMapMode._midRow);
+			allShipLogAstroObjects.AddRange(shipLogMapMode._bottomRow);
 
-			if (shipLogAstroObject == null)
+			Sprite GetSprite(AstroObject.Name name)
 			{
-				DebugLog.DebugWrite($"Couldn't find ShipLogAstroObject for {name} ({stringID})", MessageType.Error);
-				return null;
+				var stringID = AstroObjectNameToStringID(name);
+				var shipLogAstroObject = allShipLogAstroObjects.FirstOrDefault(x => x._id == stringID);
+
+				if (shipLogAstroObject == null)
+				{
+					DebugLog.DebugWrite($"Couldn't find ShipLogAstroObject for {name} ({stringID})", MessageType.Error);
+					return null;
+				}
+
+				return shipLogAstroObject._image.sprite;
 			}
 
-			return shipLogAstroObject._image.sprite;
+			CaveTwin = GetSprite(AstroObject.Name.CaveTwin);
+			TowerTwin = GetSprite(AstroObject.Name.TowerTwin);
+			TimberHearth = GetSprite(AstroObject.Name.TimberHearth);
+			Attlerock = GetSprite(AstroObject.Name.TimberMoon);
+			BrittleHollow = GetSprite(AstroObject.Name.BrittleHollow);
+			HollowsLantern = GetSprite(AstroObject.Name.VolcanicMoon);
+			GiantsDeep = GetSprite(AstroObject.Name.GiantsDeep);
+			DarkBramble = GetSprite(AstroObject.Name.DarkBramble);
+			Interloper = GetSprite(AstroObject.Name.Comet);
+			WhiteHole = GetSprite(AstroObject.Name.WhiteHole);
+			Ringworld = GetSprite(AstroObject.Name.RingWorld);
+			QuantumMoon = GetSprite(AstroObject.Name.QuantumMoon);
 		}
-
-		CaveTwin = GetSprite(AstroObject.Name.CaveTwin);
-		TowerTwin = GetSprite(AstroObject.Name.TowerTwin);
-		TimberHearth = GetSprite(AstroObject.Name.TimberHearth);
-		Attlerock = GetSprite(AstroObject.Name.TimberMoon);
-		BrittleHollow = GetSprite(AstroObject.Name.BrittleHollow);
-		HollowsLantern = GetSprite(AstroObject.Name.VolcanicMoon);
-		GiantsDeep = GetSprite(AstroObject.Name.GiantsDeep);
-		DarkBramble = GetSprite(AstroObject.Name.DarkBramble);
-		Interloper = GetSprite(AstroObject.Name.Comet);
-		WhiteHole = GetSprite(AstroObject.Name.WhiteHole);
-		Ringworld = GetSprite(AstroObject.Name.RingWorld);
-		QuantumMoon = GetSprite(AstroObject.Name.QuantumMoon);
 
 		CreatePlanetToSprite();
 
@@ -426,14 +543,28 @@ public class MultiplayerHUDManager : MonoBehaviour, IAddComponentOnStart
 		}
 
 		_textChat = multiplayerGroup.transform.Find("TextChat");
-		var inputFieldGO = _textChat.Find("InputField");
-		_inputField = inputFieldGO.GetComponent<InputField>();
-		_inputField.text = "";
-		_inputField.characterLimit = 256;
-		_textChat.Find("Messages").Find("Message").GetComponent<Text>().text = "";
-		_lines.Clear();
-		_messages.Clear();
-		_textChat.GetComponent<CanvasGroup>().alpha = 0;
+		if (_textChat != null)
+		{
+			var inputFieldGO = _textChat.Find("InputField");
+			_inputField = inputFieldGO?.GetComponent<InputField>();
+			if (_inputField != null)
+			{
+				_inputField.text = "";
+				_inputField.characterLimit = 256;
+			}
+			var msgText = _textChat.Find("Messages")?.Find("Message")?.GetComponent<Text>();
+			if (msgText != null)
+			{
+				msgText.text = "";
+			}
+			_lines.Clear();
+			_messages.Clear();
+			var group = _textChat.GetComponent<CanvasGroup>();
+			if (group != null)
+			{
+				group.alpha = 0;
+			}
+		}
 	}
 
 	public void UpdateMinimapMarkers(Minimap minimap)
@@ -517,7 +648,7 @@ public class MultiplayerHUDManager : MonoBehaviour, IAddComponentOnStart
 
 	private void OnAddPlayer(PlayerInfo player)
 	{
-		if (!QSBWorldSync.AllObjectsReady)
+		if (!QSBWorldSync.AllObjectsReady || _playerList == null)
 		{
 			return;
 		}

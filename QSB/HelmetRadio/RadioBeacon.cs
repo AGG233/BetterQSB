@@ -1043,7 +1043,7 @@ public class RadioBeacon : MonoBehaviour, IAddComponentOnStart
 
 	private static bool IsSpeaking(uint id, float now)
 	{
-		if (id == 0 || RadioEnvironment.IsCutOff(id))
+		if (id == 0 || RadioSettings.IsPlayerSilent(id) || RadioEnvironment.IsCutOff(id))
 		{
 			return false;
 		}
@@ -1223,14 +1223,13 @@ public class RadioBeacon : MonoBehaviour, IAddComponentOnStart
 
 	private void LateUpdate()
 	{
-		if (!_registered || !NetworkClient.active
+		if (!_registered || !NetworkClient.active || HUD.FinaleHud.Suppressed
 			|| OWTime.IsPaused()
 			|| !GUIMode.AreScreenPromptsVisible()
 			|| OWInput.IsInputMode(InputMode.Map | InputMode.Menu | InputMode.KeyboardInput)
 			|| CompanionSession.BlockShortcuts)
 		{
 			HideCards();
-		DestroyCards();
 			return;
 		}
 
@@ -1238,7 +1237,6 @@ public class RadioBeacon : MonoBehaviour, IAddComponentOnStart
 		if (!TryGetLocalReady(out var local, now))
 		{
 			HideCards();
-		DestroyCards();
 			return;
 		}
 

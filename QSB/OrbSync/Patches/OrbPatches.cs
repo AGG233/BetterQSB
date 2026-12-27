@@ -25,6 +25,10 @@ public class OrbPatches : QSBPatch
 		}
 
 		var qsbOrb = __instance.GetWorldObject<QSBOrb>();
+		if (qsbOrb == null)
+		{
+			return true;
+		}
 
 		// if authority moved away while WE were dragging, that local drag state is stale:
 		// it would block every future drag attempt while also being impossible to cancel.
@@ -85,6 +89,35 @@ public class OrbPatches : QSBPatch
 	}
 
 	[HarmonyPrefix]
+	[HarmonyPatch(nameof(NomaiInterfaceOrb.UpdateDragFromPosition))]
+	private static bool UpdateDragFromPosition(NomaiInterfaceOrb __instance, ref bool __result)
+	{
+		if (!QSBWorldSync.AllObjectsReady)
+		{
+			return true;
+		}
+
+		var qsbOrb = __instance.GetWorldObject<QSBOrb>();
+		if (qsbOrb == null)
+		{
+			return true;
+		}
+
+		if (qsbOrb.IsLocallyDragging && !qsbOrb.NetworkBehaviour.isOwned)
+		{
+			qsbOrb.EndDrag();
+		}
+
+		if (!qsbOrb.IsLocallyDragging)
+		{
+			__result = false;
+			return false;
+		}
+
+		return true;
+	}
+
+	[HarmonyPrefix]
 	[HarmonyPatch(nameof(NomaiInterfaceOrb.CancelDrag))]
 	private static bool CancelDrag(NomaiInterfaceOrb __instance)
 	{
@@ -94,6 +127,11 @@ public class OrbPatches : QSBPatch
 		}
 
 		var qsbOrb = __instance.GetWorldObject<QSBOrb>();
+		if (qsbOrb == null)
+		{
+			return true;
+		}
+
 		if (!qsbOrb.IsLocallyDragging)
 		{
 			// A local safety-rail check cannot release another player's session.
@@ -115,6 +153,11 @@ public class OrbPatches : QSBPatch
 		}
 
 		var qsbOrb = __instance.GetWorldObject<QSBOrb>();
+		if (qsbOrb == null)
+		{
+			return true;
+		}
+
 		if (qsbOrb.NetworkBehaviour.isOwned)
 		{
 			if (__instance._occupiedSlot == null)

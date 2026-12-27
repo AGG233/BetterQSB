@@ -97,13 +97,16 @@ public static class DeterministicRigidbodyPatches
 		}
 	}
 
+	private static Transform GetTransform(OWRigidbody instance) =>
+		instance._transform != null ? instance._transform : instance.transform;
+
 	[HarmonyPrefix]
 	[HarmonyPatch(nameof(OWRigidbody.Start))]
 	private static void Start(OWRigidbody __instance)
 	{
 		if (_setParentQueue.TryGetValue(__instance, out var parent))
 		{
-			__instance._transform.parent = parent;
+			GetTransform(__instance).parent = parent;
 			_setParentQueue.Remove(__instance);
 		}
 	}
@@ -112,7 +115,11 @@ public static class DeterministicRigidbodyPatches
 	[HarmonyPatch(nameof(OWRigidbody.OnDestroy))]
 	private static void OnDestroy(OWRigidbody __instance)
 	{
-		DeterministicManager.ParentCache.Remove(__instance._transform);
+		var transform = GetTransform(__instance);
+		if (transform != null)
+		{
+			DeterministicManager.ParentCache.Remove(transform);
+		}
 		_setParentQueue.Remove(__instance);
 	}
 
@@ -120,20 +127,43 @@ public static class DeterministicRigidbodyPatches
 	[HarmonyPatch(nameof(OWRigidbody.Suspend), typeof(Transform), typeof(OWRigidbody))]
 	private static bool Suspend(OWRigidbody __instance, Transform suspensionParent, OWRigidbody suspensionBody)
 	{
+		if (suspensionBody == null)
+		{
+			return false;
+		}
+
 		if (!__instance._suspended || __instance._unsuspendNextUpdate)
 		{
+			var transform = GetTransform(__instance);
 			__instance._suspensionBody = suspensionBody;
-			var direction = __instance.GetVelocity() - suspensionBody.GetPointVelocity(__instance._transform.position);
+			var direction = __instance.GetVelocity() - suspensionBody.GetPointVelocity(transform.position);
 			__instance._cachedRelativeVelocity = suspensionBody.transform.InverseTransformDirection(direction);
-			__instance._cachedAngularVelocity = __instance.RunningKinematicSimulation() ? __instance._kinematicRigidbody.angularVelocity : __instance._rigidbody.angularVelocity;
+			if (__instance.RunningKinematicSimulation())
+			{
+				__instance._cachedAngularVelocity = __instance._kinematicRigidbody != null ? __instance._kinematicRigidbody.angularVelocity : Vector3.zero;
+			}
+			else
+			{
+				if (__instance._rigidbody == null)
+				{
+					__instance._rigidbody = __instance.GetComponent<Rigidbody>();
+				}
+				__instance._cachedAngularVelocity = __instance._rigidbody != null ? __instance._rigidbody.angularVelocity : Vector3.zero;
+			}
 			__instance.enabled = false;
-			__instance._offsetApplier.enabled = false;
+			if (__instance._offsetApplier != null)
+			{
+				__instance._offsetApplier.enabled = false;
+			}
 
 			if (__instance.RunningKinematicSimulation())
 			{
-				__instance._kinematicRigidbody.enabled = false;
+				if (__instance._kinematicRigidbody != null)
+				{
+					__instance._kinematicRigidbody.enabled = false;
+				}
 			}
-			else
+			else if (__instance._rigidbody != null)
 			{
 				__instance.MakeKinematic();
 			}
@@ -145,7 +175,7 @@ public static class DeterministicRigidbodyPatches
 			}
 			else
 			{
-				__instance._transform.parent = suspensionParent;
+				transform.parent = suspensionParent;
 			}
 
 			// REMOVED
@@ -165,7 +195,10 @@ public static class DeterministicRigidbodyPatches
 				// CLEANED
 				foreach (var childCollider in __instance._childColliders)
 				{
-					childCollider.gameObject.GetAddComponent<OWCollider>().ListenForParentBodySuspension();
+					if (childCollider != null)
+					{
+						childCollider.gameObject.GetAddComponent<OWCollider>().ListenForParentBodySuspension();
+					}
 				}
 			}
 
@@ -179,8 +212,14 @@ public static class DeterministicRigidbodyPatches
 	[HarmonyPatch(nameof(OWRigidbody.ChangeSuspensionBody))]
 	private static bool ChangeSuspensionBody(OWRigidbody __instance, OWRigidbody newSuspensionBody)
 	{
+		if (newSuspensionBody == null)
+		{
+			return false;
+		}
+
 		if (__instance._suspended)
 		{
+			var transform = GetTransform(__instance);
 			__instance._cachedRelativeVelocity = Vector3.zero;
 			__instance._suspensionBody = newSuspensionBody;
 
@@ -191,7 +230,7 @@ public static class DeterministicRigidbodyPatches
 			}
 			else
 			{
-				__instance._transform.parent = newSuspensionBody.transform;
+				transform.parent = newSuspensionBody.transform;
 			}
 
 			// REMOVED
@@ -207,13 +246,24 @@ public static class DeterministicRigidbodyPatches
 	{
 		if (__instance._suspended)
 		{
+			var transform = GetTransform(__instance);
 			if (__instance.RunningKinematicSimulation())
 			{
-				__instance._kinematicRigidbody.enabled = true;
+				if (__instance._kinematicRigidbody != null)
+				{
+					__instance._kinematicRigidbody.enabled = true;
+				}
 			}
 			else
 			{
-				__instance.MakeNonKinematic();
+				if (__instance._rigidbody == null)
+				{
+					__instance._rigidbody = __instance.GetComponent<Rigidbody>();
+				}
+				if (__instance._rigidbody != null)
+				{
+					__instance.MakeNonKinematic();
+				}
 			}
 
 			__instance.enabled = true;
@@ -225,7 +275,7 @@ public static class DeterministicRigidbodyPatches
 			}
 			else
 			{
-				__instance._transform.parent = null;
+				transform.parent = null;
 			}
 
 			// REMOVED
@@ -236,8 +286,15 @@ public static class DeterministicRigidbodyPatches
 				Physics.SyncTransforms();
 			}
 
-			var cachedVelocity = restoreCachedVelocity ? __instance._suspensionBody.transform.TransformDirection(__instance._cachedRelativeVelocity) : Vector3.zero;
-			__instance.SetVelocity(__instance._suspensionBody.GetPointVelocity(__instance._transform.position) + cachedVelocity);
+			if (__instance._suspensionBody != null)
+			{
+				var cachedVelocity = restoreCachedVelocity ? __instance._suspensionBody.transform.TransformDirection(__instance._cachedRelativeVelocity) : Vector3.zero;
+				__instance.SetVelocity(__instance._suspensionBody.GetPointVelocity(transform.position) + cachedVelocity);
+			}
+			else
+			{
+				__instance.SetVelocity(Vector3.zero);
+			}
 			__instance.SetAngularVelocity(restoreCachedVelocity ? __instance._cachedAngularVelocity : Vector3.zero);
 			__instance._suspended = false;
 			__instance._suspensionBody = null;

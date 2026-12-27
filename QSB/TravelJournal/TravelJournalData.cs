@@ -16,6 +16,7 @@ public class JournalEntry
 {
 	public string Id = "";
 	public uint AuthorId;
+	public string AuthorGuid = ""; // Public identity assigned by the host, never the resume token.
 	public string AuthorName = "";
 	public int LoopCount;
 	public float LoopTime;
@@ -30,6 +31,10 @@ public class JournalEntry
 	public bool Deleted;
 	public bool LocalOwner;
 	public bool EverShared;
+
+	internal bool CanReplaceWith(JournalEntry incoming) =>
+		!LocalOwner && incoming != null && Id == incoming.Id && !string.IsNullOrEmpty(AuthorGuid)
+		&& AuthorGuid == incoming.AuthorGuid && incoming.Version > Version;
 
 	public JournalEntry Clone() => (JournalEntry)MemberwiseClone();
 }
@@ -245,7 +250,15 @@ public static class JournalWire
 		}
 		if (byId.TryGetValue(entry.Id, out var existing))
 		{
-			if (existing != null && existing.AuthorId != entry.AuthorId)
+			var sameAuthor = existing != null && existing.AuthorId == entry.AuthorId;
+			if (!sameAuthor && existing != null && !string.IsNullOrEmpty(existing.AuthorGuid)
+				&& existing.AuthorGuid == entry.AuthorGuid)
+			{
+				// Two live connections sharing a resume token have the same
+				// host-issued author even when their connection ids differ.
+				sameAuthor = true;
+			}
+			if (!sameAuthor)
 			{
 				return false;
 			}
@@ -284,4 +297,82 @@ public static class JournalWire
 		}
 		return count;
 	}
+
+	public static int CountLiveShares(IEnumerable<JournalEntry> entries, string authorGuid)
+	{
+		var count = 0;
+		if (entries == null || string.IsNullOrEmpty(authorGuid))
+		{
+			return 0;
+		}
+		foreach (var entry in entries)
+		{
+			if (entry != null && entry.AuthorGuid == authorGuid && !entry.Deleted)
+			{
+				count++;
+			}
+		}
+		return count;
+	}
+}
+
+/// <summary>
+/// Stable keys for per-profile data. An empty profile keeps the legacy unscoped
+/// keys so existing single-profile data remains reachable during startup.
+/// </summary>
+public static class JournalScope
+{
+	public static string Fingerprint(string profile)
+	{
+		if (string.IsNullOrEmpty(profile))
+		{
+			return "";
+		}
+		var hash = 14695981039346656037UL;
+		unchecked
+		{
+			foreach (var c in profile)
+			{
+				hash ^= c;
+				hash *= 1099511628211UL;
+			}
+		}
+		return hash.ToString("x16");
+	}
+
+	public static string LegacyResumeKey(string journey) => "QSB.Journal.Resume." + journey;
+
+	public static string ResumeKey(string profile, string journey)
+	{
+		var fingerprint = Fingerprint(profile);
+		return fingerprint.Length == 0
+			? LegacyResumeKey(journey)
+			: "QSB.Journal.Resume." + fingerprint + "." + journey;
+	}
+
+	public static string LegacyOwnerKey(string journey, string token) =>
+		"QSB.Journal.Owner." + journey + "." + token;
+
+	public static string OwnerKey(string profile, string journey, string token)
+	{
+		var fingerprint = Fingerprint(profile);
+		return fingerprint.Length == 0
+			? LegacyOwnerKey(journey, token)
+			: "QSB.Journal.Owner." + fingerprint + "." + journey + "." + token;
+	}
+
+	public static string LegacyStoreKey(string journey) => TravelJournalStore.SanitizeKey(journey);
+
+	public static string StoreKey(string profile, string journey)
+	{
+		var fingerprint = Fingerprint(profile);
+		if (fingerprint.Length == 0)
+		{
+			return LegacyStoreKey(journey);
+		}
+		return TravelJournalStore.SanitizeKey(fingerprint + "_" + LegacyStoreKey(journey));
+	}
+
+	public static bool LegacyClaimAllowed(string marker, string fingerprint) =>
+		string.IsNullOrEmpty(marker) || marker == fingerprint;
 }
